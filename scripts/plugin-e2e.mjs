@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { readRun, completeRun, callCli, matchProject } from '../plugins/reqflow-agent/scripts/reqflow.mjs';
 
@@ -96,6 +97,49 @@ try {
   assert.equal((await readRun(config, root, path.join(temp, 'runs'))).requirements.length, 0);
   await assert.rejects(apply(state, { op: 'complete', project: p.id, id: assigned[1].id, batch: p.batches[0].id, version: assigned[1].version }), /已变化/);
   await assert.rejects(apply(state, { op: 'item', project: p.id, executor: 'invalid' }), /执行方式/);
+  const payloadFile = path.join(temp, '新建需求.json');
+  const body = '--正文\n带分号;和路径 C:\\测试\\项目';
+  await fs.writeFile(payloadFile, JSON.stringify({ body, criteria: ['包含;分号'], type: 'improvement', priority: 'P2' }));
+  const bridgeOptions = ['--exe', config.executable, '--data-dir', data, '--config', path.join(temp, 'unused-config.json')];
+  const created = [];
+  for (const host of ['reqflow-agent', 'reqflow-agent-antigravity', 'reqflow-agent-claude', 'reqflow-agent-dsh', 'reqflow-agent-pi', 'reqflow-agent-zcode']) {
+    const { main } = await import(`../plugins/${host}/scripts/reqflow.mjs`);
+    const result = await main(['create', '--cwd', child, '--file', payloadFile, ...bridgeOptions]);
+    assert.equal(result.ok, true, host);
+    assert.equal(result.project.id, p.id);
+    assert.equal(result.item.status, 'ready');
+    assert.deepEqual(result.item.criteria, ['包含;分号']);
+    assert.equal(result.item.priority, 'P2');
+    created.push(result.item.id);
+  }
+  const { main: create } = await import('../plugins/reqflow-agent/scripts/reqflow.mjs');
+  const unmatched = await create(['create', '--cwd', temp, '--body', '未匹配目录', ...bridgeOptions]);
+  assert.equal(unmatched.selectionRequired, true);
+  assert.equal(unmatched.projects.length, 2);
+  const otherResult = await create(['create', '--cwd', child, '--project', other.id, '--body', '--标题样式', ...bridgeOptions]);
+  assert.equal(otherResult.project.id, other.id);
+  assert.equal(otherResult.item.bodyPreview, '--标题样式');
+  const mcp = spawnSync(process.execPath, [path.resolve('plugins/reqflow-agent-antigravity/scripts/mcp-server.mjs')], {
+    env: { ...process.env, REQFLOW_EXE: config.executable, REQFLOW_DATA_DIR: data, REQFLOW_PLUGIN_CONFIG: path.join(temp, 'unused-config.json') },
+    input: [
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'reqflow_create', arguments: { cwd: child, body, type: 'improvement' } } },
+    ].map(value => JSON.stringify(value) + '\n').join(''),
+    encoding: 'utf8', timeout: 30000, windowsHide: true,
+  });
+  assert.equal(mcp.status, 0, mcp.error?.message || mcp.stderr);
+  const [discovery, call] = mcp.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(discovery.result.tools.some(tool => tool.name === 'reqflow_create'));
+  assert.equal(call.result.isError, false);
+  const receipt = JSON.parse(call.result.content[0].text);
+  assert.equal(receipt.usageReceipt, receipt.item.id);
+  created.push(receipt.item.id);
+  const final = (await callCli(config, ['workspace', 'get'])).state;
+  assert.equal(final.projects[0].batches.length, p.batches.length);
+  assert.deepEqual(final.projects[0].items.slice(-7).map(item => item.id), created);
+  assert.ok(final.projects[0].items.slice(-7).every(item => item.body === body && !item.aiExecution));
+  assert.equal(final.projects[1].items.length, 1);
+  console.log('PASS: six plugin bridge entry points, Antigravity MCP, stable project selection, UTF-8 and ready status.');
   console.log('PASS: 实际 Go CLI 领取/部分完成/幂等重试；目录边界、重复绑定、最新批次、版本与引导词冲突。');
 } finally {
   // This is an absolute path allocated by mkdtemp under the intended OS temp directory.

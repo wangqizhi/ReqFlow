@@ -38,3 +38,9 @@ Codex 使用 plugin marketplace / plugin add；ZCode 使用安装目录附带的
 ## 独占执行（ReqFlow 2.2.4+）
 
 执行使用 read 原子领取；只读使用 inspect，返回 runFile=null，不锁定任务。用户限定范围时使用 --ids <id1,id2>。领取记录包含 runId、client、startedAt；完成保留 endedAt 和 durationMs。其他客户端不能领取或完成，GUI 执行中页展示当前任务与实时用时。中断任务由用户确认释放，释放后旧凭据失效，不自动超时抢占。Pi 的 reqflow_read 默认只读，只有用户授权执行时 execute=true；/reqflow 为执行入口。
+
+## 新建需求
+
+向 Agent 明确提出「在 ReqFlow 新建需求」，调用 `reqflow_create`。ReqFlow 2.23.0 起，插件按当前目录匹配项目，保存后返回需求编号。也可在插件目录直接运行 `node scripts/reqflow.mjs create --cwd "<项目目录>" --body "<正文>"`，用 `--project <项目ID>` 指定项目，或使用 `--file "<UTF-8 JSON 路径>"` 传入多行内容和验收条件。
+
+数据看板的「任务 Token 消耗 → 新建需求」统计可以匹配到实际模型响应的用量。缺少会话用量时仍可创建需求。

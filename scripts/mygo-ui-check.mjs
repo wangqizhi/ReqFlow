@@ -47,6 +47,8 @@ try {
     if (item.aiExecution?.runId && !item.aiExecution.endedAt) cli(['execution', 'release', '--project', project.id, '--id', item.id, '--run', item.aiExecution.runId]);
   }
   const project = workspace.projects[0].id;
+  cli(['item', 'add', '--project', project, '--title', '新建需求 Token UI 检查', '--usage',
+    JSON.stringify([{ model: 'reqflow-creation-ui', inputTokens: 173, outputTokens: 29 }])]);
   // Cover every text region, including the criteria and failure notes omitted
   // from the original long-title/body regression fixtures.
   const longBody = Array.from({ length: 30 }, (_, n) => `第 ${n + 1} 行：长正文滚动检查，超过卡片高度后应出现内部滚动条。`).join('\n');

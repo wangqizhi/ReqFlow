@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -27,6 +27,28 @@ try {
   assert.ok(version.capabilities.includes('scheduled-ai-complete'));
   const initial = cli(['workspace', 'get']);
   const project = initial.state.projects[0].id;
+  const inputFile = path.join(temp, '多行需求.json');
+  const fileBody = '--正文保留前导短横线\n' + '完整中文正文。'.repeat(8000);
+  const fileInput = ['item', 'add', '--project', project, '--file', inputFile];
+  await writeFile(inputFile, '\uFEFF' + JSON.stringify({ body: fileBody, criteria: ['包含;分号', '第二条'], executor: 'human' }));
+  cli([...fileInput, '--body', '冲突'], false);
+  cli([...fileInput, '--usage', '[]{}'], false);
+  const creation = cli([...fileInput, '--usage', JSON.stringify([{ model: 'verified-model', inputTokens: 110, outputTokens: 15, cachedInputTokens: 10 }])]);
+  assert.equal(creation.item.status, 'ready');
+  const saved = cli(['workspace', 'get']).state.projects[0].items.find(item => item.id === creation.item.id);
+  assert.equal(saved.body, fileBody);
+  assert.deepEqual(saved.criteria, ['包含;分号', '第二条']);
+  assert.equal(saved.history.find(event => event.event === '创建').usage[0].totalTokens, 125);
+  const stats = spawnSync(executable, ['--test-invoke'], {
+    env: { ...process.env, REQFLOW_DATA_DIR: data }, windowsHide: true, encoding: 'utf8', timeout: 30000,
+    input: JSON.stringify({ channel: 'stats:antigravity-usage', args: [] }) + '\n',
+  });
+  assert.equal(stats.status, 0, stats.error?.message || stats.stderr);
+  assert.equal(JSON.parse(stats.stdout).usageByRun['create:' + creation.item.id][0].totalTokens, 125);
+  await writeFile(inputFile, JSON.stringify({ title: '   ', body: ' ' }));
+  cli(fileInput, false);
+  await writeFile(inputFile, JSON.stringify({ body: '内容', criteria: [null] }));
+  cli(fileInput, false);
   const add = cli(['item', 'add', '--project', project, '--title', '中文 & 空格', '--body', '保留参数字面值', '--criteria', '第一条;第二条', '--date', '2026-10-13']);
   const item = add.item.id;
   assert.deepEqual(add.item.criteria, ['第一条', '第二条']);

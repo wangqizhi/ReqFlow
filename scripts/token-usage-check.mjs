@@ -37,5 +37,14 @@ try {
   assert.equal(recovered[0].client, 'antigravity');
   assert.equal(recovered[0].model, 'gemini-example');
   assert.equal(recovered[0].input, 50);
+  projects[0].items[0].history.push({ event: '创建', time: '2020-01-01T00:00:00Z', creationUsage: { client: 'codex' } });
+  const combined = { ...antigravityUsage, 'create:b': [{ model: 'created-by-model', inputTokens: 12, outputTokens: 5, scope: 'run', sessionId: 'session' }] };
+  const creations = taskUsageRows(projects, 0, 'p', combined, '2026-12-01', 'create');
+  assert.equal(creations.length, 1);
+  assert.equal(creations[0].type, 'create');
+  assert.equal(creations[0].input + creations[0].output, 17);
+  assert.equal(creations[0].shared, false);
+  assert.equal(taskUsageRows(projects, 0, 'p', combined, '2026-12-01', 'implement').length, 1);
+  assert.equal(taskUsageRows(projects, 0, 'p', combined).length, 2);
   console.log('PASS: shared usage deduplication, project/date filters, and Antigravity history.');
 } finally { await rm(temp, { recursive: true, force: true }); }

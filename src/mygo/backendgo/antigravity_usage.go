@@ -26,9 +26,10 @@ type antigravityStep struct {
 }
 
 type antigravityTranscript struct {
-	session string
-	runs    map[string]bool
-	steps   []antigravityStep
+	session   string
+	runs      map[string]bool
+	steps     []antigravityStep
+	creations map[string]time.Time
 }
 
 func addAntigravityWindow(runs map[string]*antigravityRun, project string, execution map[string]any, end time.Time) *antigravityRun {
@@ -217,8 +218,8 @@ func antigravityReadCommand(command string) bool {
 	return false
 }
 
-func readAntigravityTranscript(file, session string, runs map[string]*antigravityRun) *antigravityTranscript {
-	transcript := &antigravityTranscript{session: session, runs: map[string]bool{}}
+func readAntigravityTranscript(file, session string, runs map[string]*antigravityRun, creations ...map[string]createdUsageItem) *antigravityTranscript {
+	transcript := &antigravityTranscript{session: session, runs: map[string]bool{}, creations: map[string]time.Time{}}
 	f, err := os.Open(file)
 	if err != nil {
 		return transcript
@@ -229,6 +230,15 @@ func readAntigravityTranscript(file, session string, runs map[string]*antigravit
 	seen := map[int64]bool{}
 	err = scanJSONLines(f, func(event map[string]any) {
 		if event["type"] == "GENERIC" {
+			if len(creations) > 0 && event["status"] == "DONE" {
+				if id := antigravityCreationReceipt(coreString(event["content"]), creations[0]); id != "" {
+					request := usageStamp(creations[0][id].meta["requestedAt"])
+					receipt := usageStamp(event["created_at"])
+					if !request.IsZero() && !receipt.Before(request) && receipt.Sub(request) <= time.Minute {
+						transcript.creations[id] = request
+					}
+				}
+			}
 			if readRequested && event["status"] == "DONE" {
 				if id, projectID, ok := decodeAntigravityReceipt(coreString(event["content"])); ok {
 					if run := runs[id]; run != nil && projectID == run.project {

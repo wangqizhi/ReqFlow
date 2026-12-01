@@ -122,7 +122,21 @@ func TestAntigravityStatsDatabaseUsage(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO gen_metadata VALUES (1, ?), (2, ?)", blob, blob); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec("CREATE TABLE steps (step_payload BLOB, metadata BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	createdAt := stamp.Add(2 * time.Second)
+	receipt := field(5, []byte(`{"ok":true,"usageReceipt":"new-item","project":{"id":"project-id"}}`))
+	if _, err := db.Exec("INSERT INTO steps VALUES (?, ?)", receipt, field(1, number(1, uint64(createdAt.Unix())))); err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
+	hits := antigravityDatabaseCreationReceipts(file, map[string]createdUsageItem{
+		"new-item": {id: "new-item", project: "project-id", meta: map[string]any{"requestedAt": createdAt.Format(time.RFC3339Nano)}},
+	})
+	if !hits["new-item"].Equal(createdAt) {
+		t.Fatalf("expected the matching creation time: %v", hits)
+	}
 	count := 0
 	if !readAntigravityStatsDB(file, "session", map[string]bool{}, func(client, session, dir string, step localUsageStep) {
 		count++

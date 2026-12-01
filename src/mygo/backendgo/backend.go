@@ -346,7 +346,10 @@ func (b *Backend) Invoke(ctx context.Context, channel string, args []any) (resul
 			return nil, err
 		}
 		home, _ := os.UserHomeDir()
-		return desktopOK(map[string]any{"usageByRun": antigravityStatsUsage(home, coreMap(record["data"]))}), nil
+		state := coreMap(record["data"])
+		recovered := antigravityStatsUsage(home, state)
+		addCreationStatsUsage(home, state, recovered)
+		return desktopOK(map[string]any{"usageByRun": recovered}), nil
 	case "stats:local-usage":
 		var start time.Time
 		if since := desktopText(args, 0); since != "" {
@@ -363,6 +366,7 @@ func (b *Backend) Invoke(ctx context.Context, channel string, args []any) (resul
 		home, _ := os.UserHomeDir()
 		state := coreMap(record["data"])
 		recovered := antigravityStatsUsage(home, state)
+		addCreationStatsUsage(home, state, recovered)
 		return desktopOK(map[string]any{
 			"usageByRun": recovered, "sessions": localStatsUsage(home, state, recovered, start),
 		}), nil

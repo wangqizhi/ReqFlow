@@ -1806,7 +1806,18 @@ func coreApplyItem(p, a map[string]any, now string) error {
 		}
 		i["version"] = coreNum(i["version"]) + 1
 	} else {
-		i = map[string]any{"id": coreUUID(), "number": fmt.Sprintf("REQ-%03d", coreNum(p["nextNumber"])), "version": int64(1), "history": []any{map[string]any{"event": "创建", "time": now}}}
+		created := map[string]any{"event": "创建", "time": now}
+		if tracking := coreMap(a["creationUsage"]); len(tracking) > 0 {
+			created["creationUsage"] = tracking
+			if coreHas(a, "usage") {
+				usage, err := validateTokenUsage(a["usage"])
+				if err != nil {
+					return err
+				}
+				created["usage"] = usage
+			}
+		}
+		i = map[string]any{"id": coreUUID(), "number": fmt.Sprintf("REQ-%03d", coreNum(p["nextNumber"])), "version": int64(1), "history": []any{created}}
 		if coreTruthy(a["clearDraft"]) {
 			delete(p, "requirementDraft")
 		}

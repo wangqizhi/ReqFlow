@@ -60,6 +60,28 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerTool({
+    name: "reqflow_create", label: "ReqFlow 新建需求", executionMode: "sequential",
+    description: "用户明确要求新建 ReqFlow 需求时使用。提供标题或正文。按当前目录匹配项目，未匹配时请用户选择后传 projectId。返回需求编号和待执行状态。",
+    parameters: Type.Object({
+      projectId: Type.Optional(Type.String({ description: "用户明确选择的项目 ID" })),
+      title: Type.Optional(Type.String()),
+      body: Type.Optional(Type.String()),
+      type: Type.Optional(Type.Union([Type.Literal("feature"), Type.Literal("improvement"), Type.Literal("bug")])),
+      priority: Type.Optional(Type.Union([Type.Literal("P0"), Type.Literal("P1"), Type.Literal("P2")])),
+      criteria: Type.Optional(Type.Array(Type.String())),
+      deliveryGuidance: Type.Optional(Type.String()),
+      executor: Type.Optional(Type.String({ description: "ai、human、plugin:<id> 或 agent:<id>" })),
+    }),
+    async execute(_id, { projectId, ...requirement }, _signal, _update, ctx) {
+      const args = ["create", "--cwd", ctx.cwd];
+      const sessionId = ctx.sessionManager?.getSessionId?.();
+      if (sessionId) args.push("--session", sessionId);
+      if (projectId !== undefined) args.push("--project", projectId);
+      return output(await main(args, requirement));
+    },
+  });
+
+  pi.registerTool({
     name: "reqflow_read", label: "ReqFlow 领取需求", executionMode: "sequential",
     description: "用户要求读取/分析/执行 ReqFlow 需求时使用。自动匹配当前目录；未匹配时通过 UI 请用户选项目。非交互模式返回项目列表，必须询问用户后传 projectId，不可自行猜测。返回 executionCwd、runFile 和有效需求。读取本身不授权执行。",
     parameters: Type.Object({ projectId: Type.Optional(Type.String({ description: "用户明确选择的项目 ID" })), execute: Type.Optional(Type.Boolean({ description: "仅用户明确授权执行时为 true；领取独占任务。省略或 false 为只读查看，不锁定任务。" })) }),

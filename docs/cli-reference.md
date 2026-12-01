@@ -72,7 +72,7 @@ ReqFlow.exe --cli <command> [options]
 
 | 命令 | 参数 | 说明 |
 | --- | --- | --- |
-| `item add` | `--project <id> [--title <标题>] [--body <说明>] [--type feature|improvement|bug] [--priority P0|P1|P2] [--criteria <条件>] [--delivery <交付引导>] [--date YYYY-MM-DD] [--executor ai|human|plugin:<id>|agent:<id>]` | 新增需求（保存后即为待执行）。标题选填，留空时 Prompt 中仅显示需求编号；type/priority 缺省为 feature/P1；executor 缺省为 ai；criteria 用分号或换行分隔多条验收条件<br/>例：`ReqFlow.exe --cli item add --project <id> --title "登录限流" --type bug --priority P0 --criteria "连续失败5次锁定;解锁需管理员"` |
+| `item add` | `--project <id> [--file <UTF-8 JSON 路径> 或字段参数] [--usage <实际用量 JSON 数组>]` | 新增待执行需求。字段参数包括 --title、--body、--type（feature / improvement / bug）、--priority（P0 / P1 / P2）、--criteria（分号或换行分隔）、--delivery、--date（YYYY-MM-DD）、--executor（ai / human / plugin:<id> / agent:<id>）。--file 单独替代字段参数，JSON 支持 title、body、type、priority、criteria（字符串数组）、deliveryGuidance、scheduledDate、executor，标题和正文至少填写一项。类型缺省为 feature，优先级为 P1，执行器为 ai。--usage 可提供含 model、inputTokens 和 outputTokens 的实际 Token 记录<br/>例：`ReqFlow.exe --cli item add --project <id> --title "登录限流" --type bug --priority P0 --criteria "连续失败5次锁定;解锁需管理员"` |
 | `item list` | `[--project <id>] [--status <状态>] [--search <关键词>] [--executor <执行器>]` | 需求列表（默认排除已归档；不传 --project 时返回全部项目并附 projectId）<br/>例：`ReqFlow.exe --cli item list --status ready` |
 | `item show` | `--project <id> --id <需求ID>` | 需求详情（含验收条件、版本、未解决问题）<br/>例：`ReqFlow.exe --cli item show --project <id> --id <需求ID>` |
 | `item edit` | `--project <id> --id <需求ID> [--title/--body/--type/--priority/--criteria/--delivery/--date/--executor]` | 编辑待执行需求，只改传入的字段（未传字段保留原值）；每次编辑版本 +1<br/>例：`ReqFlow.exe --cli item edit --project <id> --id <需求ID> --priority P0` |

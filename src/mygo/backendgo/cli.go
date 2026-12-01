@@ -1,6 +1,7 @@
 package backendgo
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 func coreCLIPreview(s string, n int) string {
@@ -97,6 +99,51 @@ func coreCLIRequireItem(p map[string]any, id string) (map[string]any, error) {
 		return nil, errors.New("需求不存在：" + id)
 	}
 	return i, nil
+}
+
+func coreCLIItemFile(file string, args map[string]any, action map[string]any) error {
+	for _, key := range []string{"title", "body", "type", "priority", "executor", "criteria", "delivery", "date"} {
+		if coreHas(args, key) {
+			return fmt.Errorf("--file 不能与 --%s 同时使用", key)
+		}
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return fmt.Errorf("读取需求文件：%w", err)
+	}
+	var fields map[string]json.RawMessage
+	if !utf8.Valid(raw) || json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &fields) != nil || fields == nil {
+		return errors.New("需求文件必须是 UTF-8 JSON 对象")
+	}
+	for key, value := range fields {
+		switch key {
+		case "title", "body", "type", "priority", "executor", "deliveryGuidance", "scheduledDate":
+			var text *string
+			if json.Unmarshal(value, &text) != nil || text == nil {
+				return fmt.Errorf("需求文件的 %s 必须是字符串", key)
+			}
+			action[key] = *text
+		case "criteria":
+			var criteria []*string
+			if json.Unmarshal(value, &criteria) != nil || criteria == nil {
+				return errors.New("需求文件的 criteria 必须是字符串数组")
+			}
+			lines := make([]string, 0, len(criteria))
+			for _, line := range criteria {
+				if line == nil {
+					return errors.New("需求文件的 criteria 必须是字符串数组")
+				}
+				lines = append(lines, *line)
+			}
+			action[key] = strings.Join(lines, "\n")
+		default:
+			return fmt.Errorf("需求文件包含不支持的字段：%s", key)
+		}
+	}
+	if strings.TrimSpace(coreString(action["title"])) == "" && strings.TrimSpace(coreString(action["body"])) == "" {
+		return errors.New("标题和正文至少填写一项")
+	}
+	return nil
 }
 
 func RunCLI(argv []string, version, dataDir string, stdout io.Writer) int {
@@ -243,7 +290,7 @@ func coreCLIDispatch(s *WorkspaceService, command string, a map[string]any, vers
 		return s.moveContexts(coreString(a["dir"]))
 
 	case "version":
-		return map[string]any{"app": "ReqFlow", "capabilities": []any{"scheduled-ai-complete", "plugin-release-v1", "ai-execution-claim-v1", "task-token-usage-v1", "global-memory-v1"}, "version": version, "dataFile": s.DataFile(), "storageBackend": s.StorageStatus(), "protocol": "workspace-json-v1"}, nil
+		return map[string]any{"app": "ReqFlow", "capabilities": []any{"scheduled-ai-complete", "plugin-release-v1", "ai-execution-claim-v1", "task-token-usage-v1", "global-memory-v1", "item-add-file-v1"}, "version": version, "dataFile": s.DataFile(), "storageBackend": s.StorageStatus(), "protocol": "workspace-json-v1"}, nil
 	case "plugin version", "plugin bundle":
 		return pluginRelease(command, a)
 	case "execution claim":
@@ -357,6 +404,26 @@ func coreCLIDispatch(s *WorkspaceService, command string, a map[string]any, vers
 		}
 		if coreHas(a, "date") {
 			action["scheduledDate"] = a["date"]
+		}
+		if coreHas(a, "file") {
+			if command != "item add" {
+				return nil, errors.New("--file 仅用于 item add")
+			}
+			if err := coreCLIItemFile(coreString(a["file"]), a, action); err != nil {
+				return nil, err
+			}
+		}
+		if command == "item add" {
+			tracking, usage, err := cliCreationUsage(a)
+			if err != nil {
+				return nil, err
+			}
+			if tracking != nil {
+				action["creationUsage"] = tracking
+			}
+			if len(usage) > 0 {
+				action["usage"] = usage
+			}
 		}
 		r, e := s.Mutate(action, nil)
 		if e != nil {
@@ -488,7 +555,7 @@ func coreCLIDispatch(s *WorkspaceService, command string, a map[string]any, vers
 					counts[k] = coreNum(counts[k]) + 1
 				}
 			}
-			projects = append(projects, map[string]any{"id": p["id"], "name": p["name"], "description": p["description"], "guideVersion": p["guideVersion"], "counts": counts})
+			projects = append(projects, map[string]any{"id": p["id"], "name": p["name"], "dir": p["dir"], "description": p["description"], "guideVersion": p["guideVersion"], "counts": counts})
 		}
 		return map[string]any{"projects": projects}, nil
 	}

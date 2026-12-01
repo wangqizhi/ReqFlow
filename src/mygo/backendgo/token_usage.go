@@ -73,7 +73,7 @@ func validateTokenUsage(value any) ([]any, error) {
 
 // Read only the exact session inherited from the calling Codex shell. Never
 // select a session merely by project directory (parallel chats may share it).
-func codexTaskUsage(root, session, start string) []any {
+func codexTaskUsage(root, session, start string, sample ...*creationUsageSample) []any {
 	if session == "" || strings.ContainsAny(session, "/\\*?[]") {
 		return nil
 	}
@@ -95,8 +95,12 @@ func codexTaskUsage(root, session, start string) []any {
 	if today.Sub(since) > 31*24*time.Hour {
 		return nil
 	}
+	searchFrom := since.UTC()
+	if len(sample) > 0 {
+		searchFrom = today.AddDate(0, 0, -31)
+	}
 	var file string
-	for day := since.UTC(); !day.After(today); day = day.AddDate(0, 0, 1) {
+	for day := searchFrom; !day.After(today); day = day.AddDate(0, 0, 1) {
 		matches, _ := filepath.Glob(filepath.Join(codexHome, "sessions", day.Format("2006"), day.Format("01"), day.Format("02"), "*"+session+".jsonl"))
 		if len(matches) == 1 {
 			file = matches[0]
@@ -106,20 +110,33 @@ func codexTaskUsage(root, session, start string) []any {
 	if file == "" {
 		return nil
 	}
-	return readCodexTaskUsage(file, root, session, since)
+	return readCodexTaskUsage(file, root, session, since, sample...)
 }
 
-func readCodexTaskUsage(file, root, session string, since time.Time) []any {
+func readCodexTaskUsage(file, root, session string, since time.Time, sample ...*creationUsageSample) []any {
 	log := readCodexUsage(file)
-	if log.session != session || log.dir == "" || !strings.EqualFold(filepath.Clean(log.dir), filepath.Clean(root)) {
+	directoryMatches := log.dir != "" && strings.EqualFold(filepath.Clean(log.dir), filepath.Clean(root))
+	if len(sample) > 0 {
+		directoryMatches = usageDirInRoot(log.dir, root)
+	}
+	if log.session != session || !directoryMatches {
 		return nil
 	}
-	groups := newUsageGroups("codex-session", session)
+	groups := newUsageGroups("codex-session", session, sample...)
+	if len(sample) > 0 {
+		seen := map[string]bool{}
+		for _, step := range log.responses {
+			if !step.at.Before(since) && !seen[step.responseID] {
+				groups.addStep(step.localUsageStep)
+				seen[step.responseID] = true
+			}
+		}
+	}
 	for _, step := range log.steps {
-		if step.at.Before(since) || step.firstTotal && log.started.Before(since) {
+		if step.at.Before(since) || step.firstTotal && log.started.Before(since) || len(sample) > 0 && len(log.responses) > 0 && !step.at.Before(log.responses[0].at) {
 			continue
 		}
-		groups.add(step.model, step.effort, step.input-step.cached, step.cached, 0, step.output, step.reasoning)
+		groups.addStep(step.localUsageStep)
 	}
 	valid, err := validateTokenUsage(groups.result())
 	if err != nil {

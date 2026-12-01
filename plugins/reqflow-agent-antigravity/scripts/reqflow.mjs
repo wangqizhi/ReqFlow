@@ -16,7 +16,7 @@ import { pathToFileURL } from 'node:url';
 // no `antigravity` host, and reusing another host's updater would overwrite
 // that host's installed plugin.
 
-const PLUGIN_VERSION = '0.1.0';
+const PLUGIN_VERSION = '0.1.1';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = message => { throw new Error(message); };
 const json = async file => JSON.parse(await fs.readFile(file, 'utf8'));
@@ -281,7 +281,47 @@ function parse(argv) {
   return { command: argv[0], opts };
 }
 
-export async function main(argv) {
+async function createRequirement(config, info, cwd, opts, requirement) {
+  if (!info.capabilities?.includes('item-add-file-v1')) fail('新建需求需要 ReqFlow 2.23.0 或更新版本。');
+  await fs.access(info.dataFile).catch(() => fail(`工作区不存在：${info.dataFile}；请核对数据目录。`));
+  const { projects } = await callCli(config, ['project', 'list']);
+  let project;
+  if (opts.project !== undefined) {
+    project = projects.find(p => p.id === opts.project);
+    if (!project) fail(`ReqFlow 中没有项目 ${opts.project}。`);
+  } else {
+    try { ({ project } = await matchProject(projects, cwd)); }
+    catch (error) {
+      return {
+        ok: false, selectionRequired: true, error: error.message,
+        projects: projects.map(({ id, name, dir }) => ({ id, name, dir })),
+      };
+    }
+  }
+  const save = async file => {
+    const usageCwd = opts.project === undefined ? project.dir : path.resolve(cwd);
+    const args = ['item', 'add', `--project=${project.id}`, `--file=${file}`, '--usage-client=antigravity', `--usage-cwd=${usageCwd}`];
+    if (opts.session) args.push(`--session=${opts.session}`);
+    const result = await callCli(config, args);
+    return { ...result, project: { id: project.id, name: project.name }, usageReceipt: result.item.id };
+  };
+  if (opts.file !== undefined) {
+    if (requirement !== undefined || opts.title !== undefined || opts.body !== undefined) fail('--file 不能与标题或正文同时使用');
+    if (!opts.file) fail('缺少 --file <需求 JSON 文件>');
+    return save(path.resolve(opts.file));
+  }
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'reqflow-create-'));
+  const file = path.join(directory, 'requirement.json');
+  try {
+    await fs.writeFile(file, JSON.stringify(requirement ?? { title: opts.title, body: opts.body }), { mode: 0o600 });
+    return await save(file);
+  } finally {
+    await fs.unlink(file).catch(() => {});
+    await fs.rmdir(directory).catch(() => {});
+  }
+}
+
+export async function main(argv, requirement) {
   const { command, opts } = parse(argv);
   const configFile = path.resolve(opts.config || process.env.REQFLOW_PLUGIN_CONFIG || path.join(os.homedir(), '.reqflow-antigravity', 'config.json'));
   const cwd = opts.cwd || process.cwd();
@@ -301,6 +341,7 @@ export async function main(argv) {
   if (['.cmd', '.ps1', '.bat'].includes(path.extname(config.executable).toLowerCase())) fail('需要真实可执行文件，不能使用 shell shim');
   const info = await callCli(config, ['version']);
   if (info.app !== 'ReqFlow') fail('程序不是 ReqFlow');
+  if (command === 'create') return createRequirement(config, info, cwd, opts, requirement);
   if (command === 'configure') {
     await fs.mkdir(path.dirname(configFile), { recursive: true });
     await fs.writeFile(configFile, JSON.stringify(config, null, 2), { mode: 0o600 });
@@ -317,7 +358,7 @@ export async function main(argv) {
       projects: w.state.projects.map(p => ({ id: p.id, name: p.name, dir: p.dir || null })) };
   }
   if (command === 'read' || command === 'inspect') return readRun(config, cwd, path.join(path.dirname(configFile), 'runs'), { claim: command === 'read', ids: opts.ids ? opts.ids.split(',').filter(Boolean) : undefined });
-  fail('支持 configure / doctor / projects / inspect / read / complete');
+  fail('支持 configure / doctor / projects / inspect / read / complete / create');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

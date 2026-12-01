@@ -2,6 +2,8 @@
 
 ReqFlow 插件已安装。当用户要求读取、分析、规划或执行 ReqFlow / 需求流中的需求时，严格遵守以下规则：
 
+用户明确要求新建需求时，使用 `reqflow_create`。传入当前工作区根目录和用户提供的标题或正文，必要时让用户选择项目。成功后报告项目与需求编号。
+
 1. **只读查看或分析**：调用 `reqflow_read`（`execute` 省略或 `false`，`cwd` 传当前工作区根目录），只读 `inspect`，不会领取或锁定任务。
 2. **明确授权执行**：读取 `reqflow-execute` 技能后，**第一项业务操作**是立即调用 `reqflow_read`（`execute=true`，`cwd` 传当前工作区根目录）完成原子领取，让任务尽快进入执行中；拿到 `runFile` 后再阅读仓库源码、规划或测试。不要先执行 `inspect`、`doctor` 或读取源码。
 3. **未匹配项目**：当 `reqflow_read` 返回 `selectionRequired: true` 与 `projects` 列表时，让用户明确选择项目，再用 `projectId` 重试；禁止自行猜测项目。

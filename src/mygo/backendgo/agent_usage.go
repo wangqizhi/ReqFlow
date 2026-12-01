@@ -18,14 +18,16 @@ import (
 // 项目；找不到、格式不符或无法核对时返回 nil，界面保持「未采集」，不估算。
 // 各客户端的输入 Token 不含缓存，这里统一换算为「输入含缓存、缓存是输入子集」。
 
-// taskUsage 选择领取客户端对应的会话读取方式。session 为空时回退到宿主继承的环境变量。
-func taskUsage(client, root, session, start string) []any {
+var usageSessionEnv = map[string]string{"codex": "CODEX_THREAD_ID", "claude-code": "CLAUDE_CODE_SESSION_ID", "zcode": "ZCODE_SESSION_ID"}
+
+// taskUsage 选择客户端对应的会话读取方式。session 为空时回退到宿主继承的环境变量。
+func taskUsage(client, root, session, start string, sample ...*creationUsageSample) []any {
 	since, err := time.Parse(time.RFC3339Nano, start)
 	if err != nil || time.Since(since) > 31*24*time.Hour {
 		return nil
 	}
 	if session == "" {
-		session = os.Getenv(map[string]string{"codex": "CODEX_THREAD_ID", "claude-code": "CLAUDE_CODE_SESSION_ID", "zcode": "ZCODE_SESSION_ID"}[client])
+		session = os.Getenv(usageSessionEnv[client])
 	}
 	session = strings.TrimSpace(session)
 	if session == "" || strings.ContainsAny(session, "/\\*?[]") || strings.Contains(session, "..") {
@@ -38,7 +40,7 @@ func taskUsage(client, root, session, start string) []any {
 	var rows []any
 	switch client {
 	case "codex":
-		return codexTaskUsage(root, session, start)
+		return codexTaskUsage(root, session, start, sample...)
 	case "claude-code":
 		dir := os.Getenv("CLAUDE_CONFIG_DIR")
 		if dir == "" {
@@ -48,21 +50,21 @@ func taskUsage(client, root, session, start string) []any {
 		if os.Getenv("CLAUDE_CODE_SESSION_ID") == session {
 			effort = os.Getenv("CLAUDE_EFFORT")
 		}
-		rows = readClaudeTaskUsage(uniqueGlob(filepath.Join(dir, "projects", "*", session+".jsonl")), root, session, effort, since)
+		rows = readClaudeTaskUsage(uniqueGlob(filepath.Join(dir, "projects", "*", session+".jsonl")), root, session, effort, since, sample...)
 	case "pi":
 		dir := os.Getenv("PI_CODING_AGENT_DIR")
 		if dir == "" {
 			dir = filepath.Join(home, ".pi", "agent")
 		}
-		rows = readPiTaskUsage(uniqueGlob(filepath.Join(dir, "sessions", "*", "*_"+session+".jsonl")), root, session, since)
+		rows = readPiTaskUsage(uniqueGlob(filepath.Join(dir, "sessions", "*", "*_"+session+".jsonl")), root, session, since, sample...)
 	case "zcode":
 		dir := filepath.Join(home, ".zcode", "cli")
 		if !zcodeSessionInRoot(filepath.Join(dir, "db", "db.sqlite"), session, root) {
 			return nil
 		}
-		rows = readZCodeTaskUsage(filepath.Join(dir, "rollout", "model-io-"+session+".jsonl"), session, since)
+		rows = readZCodeTaskUsage(filepath.Join(dir, "rollout", "model-io-"+session+".jsonl"), session, since, sample...)
 	case "dsh":
-		rows = readDshTaskUsage(uniqueGlob(filepath.Join(home, ".dsh", "sessions", "*", session, "session.v4.jsonl.zstd")), root, session, since)
+		rows = readDshTaskUsage(uniqueGlob(filepath.Join(home, ".dsh", "sessions", "*", session, "session.v4.jsonl.zstd")), root, session, since, sample...)
 	}
 	if len(rows) == 0 {
 		return nil
@@ -96,10 +98,35 @@ type usageGroups struct {
 	source, session string
 	rows            map[string]map[string]any
 	order           []string
+	sample          *creationUsageSample
 }
 
-func newUsageGroups(source, session string) *usageGroups {
-	return &usageGroups{source: source, session: session, rows: map[string]map[string]any{}}
+func newUsageGroups(source, session string, sample ...*creationUsageSample) *usageGroups {
+	g := &usageGroups{source: source, session: session, rows: map[string]map[string]any{}}
+	if len(sample) > 0 {
+		g.sample = sample[0]
+	}
+	return g
+}
+
+func (g *usageGroups) addStep(step localUsageStep) {
+	if g.sample != nil {
+		if step.at.IsZero() || step.at.After(g.sample.before) || step.at.Before(g.sample.at) || step.model == "" ||
+			step.input < 0 || step.output < 0 || step.cached < 0 || step.cached > step.input || step.reasoning < 0 ||
+			step.reasoning > step.output || step.input > 9007199254740991-step.output || step.input+step.output == 0 {
+			return
+		}
+		if step.at.After(g.sample.at) {
+			g.sample.at = step.at
+			clear(g.rows)
+			g.order = nil
+		}
+	}
+	g.add(step.model, step.effort, step.input-step.cached, step.cached, 0, step.output, step.reasoning)
+}
+
+func hasSampleCounts(sample []*creationUsageSample, usage map[string]any, input, output string) bool {
+	return len(sample) == 0 || coreSafeInt(usage[input]) && coreSafeInt(usage[output])
 }
 
 // add 接收不含缓存的输入、缓存读取/写入与输出，换算为 ReqFlow 用量结构。
@@ -155,7 +182,7 @@ func usageStamp(v any) time.Time {
 }
 
 // Claude Code：同一条模型回复按内容块写成多行且重复携带 usage，按 message.id 去重。
-func readClaudeTaskUsage(file, root, session, effort string, since time.Time) []any {
+func readClaudeTaskUsage(file, root, session, effort string, since time.Time, sample ...*creationUsageSample) []any {
 	if file == "" {
 		return nil
 	}
@@ -166,7 +193,7 @@ func readClaudeTaskUsage(file, root, session, effort string, since time.Time) []
 	defer f.Close()
 	verified := false
 	seen := map[string]bool{}
-	groups := newUsageGroups("claude-code-session", session)
+	groups := newUsageGroups("claude-code-session", session, sample...)
 	err = scanJSONLines(f, func(e map[string]any) {
 		if coreString(e["sessionId"]) != "" && coreString(e["sessionId"]) != session {
 			return
@@ -177,12 +204,16 @@ func readClaudeTaskUsage(file, root, session, effort string, since time.Time) []
 		msg := coreMap(e["message"])
 		usage := coreMap(msg["usage"])
 		id := coreString(msg["id"])
-		if e["type"] != "assistant" || len(usage) == 0 || id == "" || seen[id] || usageStamp(e["timestamp"]).Before(since) {
+		if e["type"] != "assistant" || len(usage) == 0 || id == "" || seen[id] || usageStamp(e["timestamp"]).Before(since) ||
+			!hasSampleCounts(sample, usage, "input_tokens", "output_tokens") {
 			return
 		}
 		seen[id] = true
-		step := claudeUsageStep(msg, time.Time{}, effort)
-		groups.add(step.model, step.effort, step.input-step.cached, step.cached, 0, step.output, step.reasoning)
+		stepEffort := effort
+		if len(sample) > 0 && coreString(e["perTurnEffort"]) != "" {
+			stepEffort = coreString(e["perTurnEffort"])
+		}
+		groups.addStep(claudeUsageStep(msg, usageStamp(e["timestamp"]), stepEffort))
 	})
 	if err != nil || !verified {
 		return nil
@@ -200,7 +231,7 @@ func claudeUsageStep(msg map[string]any, at time.Time, effort string) localUsage
 }
 
 // Pi：首行 session 记录会话 ID 与目录，assistant 消息带 usage 与 thinkingLevel。
-func readPiTaskUsage(file, root, session string, since time.Time) []any {
+func readPiTaskUsage(file, root, session string, since time.Time, sample ...*creationUsageSample) []any {
 	if file == "" {
 		return nil
 	}
@@ -210,7 +241,7 @@ func readPiTaskUsage(file, root, session string, since time.Time) []any {
 	}
 	defer f.Close()
 	verified := false
-	groups := newUsageGroups("pi-session", session)
+	groups := newUsageGroups("pi-session", session, sample...)
 	err = scanJSONLines(f, func(e map[string]any) {
 		if e["type"] == "session" {
 			verified = coreString(e["id"]) == session && usageDirInRoot(coreString(e["cwd"]), root)
@@ -218,10 +249,13 @@ func readPiTaskUsage(file, root, session string, since time.Time) []any {
 		}
 		msg := coreMap(e["message"])
 		usage := coreMap(msg["usage"])
-		if !verified || e["type"] != "message" || msg["role"] != "assistant" || len(usage) == 0 || usageStamp(e["timestamp"]).Before(since) {
+		if !verified || e["type"] != "message" || msg["role"] != "assistant" || len(usage) == 0 || usageStamp(e["timestamp"]).Before(since) ||
+			!hasSampleCounts(sample, usage, "input", "output") {
 			return
 		}
-		groups.add(coreString(msg["model"]), coreString(msg["thinkingLevel"]), coreNum(usage["input"]), coreNum(usage["cacheRead"]), coreNum(usage["cacheWrite"]), coreNum(usage["output"]), coreNum(usage["reasoning"]))
+		cached := coreNum(usage["cacheRead"])
+		groups.addStep(localUsageStep{at: usageStamp(e["timestamp"]), model: coreString(msg["model"]), effort: coreString(msg["thinkingLevel"]),
+			input: coreNum(usage["input"]) + cached + coreNum(usage["cacheWrite"]), cached: cached, output: coreNum(usage["output"]), reasoning: coreNum(usage["reasoning"])})
 	})
 	if err != nil || !verified {
 		return nil
@@ -246,23 +280,26 @@ func zcodeSessionInRoot(dbFile, session, root string) bool {
 	return usageDirInRoot(dir, root)
 }
 
-func readZCodeTaskUsage(file, session string, since time.Time) []any {
+func readZCodeTaskUsage(file, session string, since time.Time, sample ...*creationUsageSample) []any {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
 	seen := map[string]bool{}
-	groups := newUsageGroups("zcode-session", session)
+	groups := newUsageGroups("zcode-session", session, sample...)
 	err = scanJSONLines(f, func(e map[string]any) {
 		usage := coreMap(coreMap(e["response"])["usage"])
 		id := coreString(e["requestId"]) + "\x00" + coreString(e["attempt"])
-		if e["type"] != "model_io" || coreString(e["sessionId"]) != session || len(usage) == 0 || seen[id] || usageStamp(e["completedAt"]).Before(since) {
+		if e["type"] != "model_io" || coreString(e["sessionId"]) != session || len(usage) == 0 || seen[id] || usageStamp(e["completedAt"]).Before(since) ||
+			!hasSampleCounts(sample, usage, "inputTokens", "outputTokens") {
 			return
 		}
 		seen[id] = true
 		effort := coreString(coreMap(coreMap(coreMap(e["request"])["body"])["output_config"])["effort"])
-		groups.add(coreString(coreMap(e["model"])["modelId"]), effort, coreNum(usage["inputTokens"]), coreNum(usage["cacheReadTokens"]), coreNum(usage["cacheWriteTokens"]), coreNum(usage["outputTokens"]), coreNum(usage["reasoningTokens"]))
+		cached := coreNum(usage["cacheReadTokens"])
+		groups.addStep(localUsageStep{at: usageStamp(e["completedAt"]), model: coreString(coreMap(e["model"])["modelId"]), effort: effort,
+			input: coreNum(usage["inputTokens"]) + cached + coreNum(usage["cacheWriteTokens"]), cached: cached, output: coreNum(usage["outputTokens"]), reasoning: coreNum(usage["reasoningTokens"])})
 	})
 	if err != nil {
 		return nil
@@ -271,7 +308,7 @@ func readZCodeTaskUsage(file, session string, since time.Time) []any {
 }
 
 // DeepSeek Harness：会话以 zstd 压缩 JSONL 保存，首行 session 记录 ID 与目录。
-func readDshTaskUsage(file, root, session string, since time.Time) []any {
+func readDshTaskUsage(file, root, session string, since time.Time, sample ...*creationUsageSample) []any {
 	if file == "" {
 		return nil
 	}
@@ -286,7 +323,7 @@ func readDshTaskUsage(file, root, session string, since time.Time) []any {
 	}
 	defer decoder.Close()
 	verified := false
-	groups := newUsageGroups("dsh-session", session)
+	groups := newUsageGroups("dsh-session", session, sample...)
 	err = scanJSONLines(decoder, func(e map[string]any) {
 		if e["type"] == "session" {
 			verified = coreString(e["id"]) == session && usageDirInRoot(coreString(e["cwd"]), root)
@@ -294,11 +331,14 @@ func readDshTaskUsage(file, root, session string, since time.Time) []any {
 		}
 		data := coreMap(e["data"])
 		usage := coreMap(data["usage"])
-		if !verified || e["type"] != "assistant/message" || len(usage) == 0 || usageStamp(e["time"]).Before(since) {
+		if !verified || e["type"] != "assistant/message" || len(usage) == 0 || usageStamp(e["time"]).Before(since) ||
+			!hasSampleCounts(sample, usage, "inputTokens", "outputTokens") {
 			return
 		}
 		source := coreMap(coreMap(data["message"])["source"])
-		groups.add(coreString(source["model"]), "", coreNum(usage["inputTokens"]), coreNum(usage["cacheReadTokens"]), coreNum(usage["cacheWriteTokens"]), coreNum(usage["outputTokens"]), coreNum(usage["reasoningTokens"]))
+		cached := coreNum(usage["cacheReadTokens"])
+		groups.addStep(localUsageStep{at: usageStamp(e["time"]), model: coreString(source["model"]),
+			input: coreNum(usage["inputTokens"]) + cached + coreNum(usage["cacheWriteTokens"]), cached: cached, output: coreNum(usage["outputTokens"]), reasoning: coreNum(usage["reasoningTokens"])})
 	})
 	if err != nil || !verified {
 		return nil

@@ -2,6 +2,13 @@
 
 ReqFlow 各版本的更新说明，按版本从新到旧排列。完整发布说明见 `docs/release-<版本>.md`。
 
+## 2.23.0
+
+- Codex、Antigravity、Claude Code、DeepSeek Harness、Pi 和 ZCode 插件可从会话新建待执行需求，并返回项目和需求编号。
+- CLI 的 `item add` 支持从 UTF-8 JSON 文件写入需求。
+- 数据看板可按「新建需求」筛选 Token 消耗。
+- 详见 [2.23.0 版本说明](docs/release-2.23.0.md)。
+
 ## 2.22.2
 
 - README 只保留功能与项目介绍，历史版本更新说明移入 CHANGELOG.md，并在 README 中提供链接。

@@ -40,6 +40,15 @@ type statsUsageWindow struct {
 	start, end       time.Time
 }
 
+func usageInWindow(windows []statsUsageWindow, project, session string, at time.Time) bool {
+	for _, window := range windows {
+		if !at.Before(window.start) && !at.After(window.end) && (window.session == session || window.session == "" && window.project == project) {
+			return true
+		}
+	}
+	return false
+}
+
 // Keep the existing task report as the source of truth for covered execution
 // windows. Only suppress other sessions when the report lacks a session ID.
 func statsUsageWindows(state map[string]any, recovered map[string][]any) map[string][]statsUsageWindow {
@@ -47,8 +56,19 @@ func statsUsageWindows(state map[string]any, recovered map[string][]any) map[str
 	for _, p := range coreList(state["projects"]) {
 		project := coreMap(p)
 		for _, i := range coreList(project["items"]) {
-			for _, h := range coreList(coreMap(i)["history"]) {
+			item := coreMap(i)
+			for _, h := range coreList(item["history"]) {
 				event := coreMap(h)
+				if event["event"] == "创建" {
+					for _, raw := range recovered[creationStatsKey(coreString(item["id"]))] {
+						usage := coreMap(raw)
+						at, session := usageStamp(usage["sampleAt"]), coreString(usage["sessionId"])
+						if !at.IsZero() && session != "" {
+							client := coreString(coreMap(event["creationUsage"])["client"])
+							windows[client] = append(windows[client], statsUsageWindow{coreString(project["id"]), session, at, at})
+						}
+					}
+				}
 				if event["event"] != "实现完成" {
 					continue
 				}

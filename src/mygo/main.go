@@ -476,7 +476,19 @@ func smokeUI(w *mygo.Window, path string, native *nativeHost) {
                   if(SURFACE==='stats') {
                     const page=document.querySelector('.stats-page'),calendar=page.querySelector('.activity-calendar');
                     const rect=page.getBoundingClientRect();
-                    return {ok:rect.bottom<=innerHeight+1&&page.scrollWidth===page.clientWidth&&calendar.querySelectorAll('button.activity-day').length===365,height:innerHeight};
+                    const layout=rect.bottom<=innerHeight+1&&page.scrollWidth===page.clientWidth&&calendar.querySelectorAll('button.activity-day').length===365;
+                    button('Token 消耗').click(); await pause();
+                    const typeFilter=page.querySelector('[aria-label="Token 消耗类型"]');
+                    const select=text=>[...typeFilter.querySelectorAll('button')].find(b=>b.textContent===text);
+                    select('新建需求').click();
+                    const end=Date.now()+5000;
+                    while(!page.querySelector('.token-ranking')?.textContent.includes('reqflow-creation-ui')&&Date.now()<end) await new Promise(r=>setTimeout(r,40));
+                    const creationVisible=page.querySelector('.token-ranking')?.textContent.includes('reqflow-creation-ui')&&select('新建需求').getAttribute('aria-pressed')==='true';
+                    select('需求实现').click();
+                    await pause();
+                    const excludesCreation=!page.querySelector('.token-ranking')?.textContent.includes('reqflow-creation-ui');
+                    button('需求趋势').click(); await pause();
+                    return {ok:layout&&creationVisible&&excludesCreation,layout,creationVisible,excludesCreation,height:innerHeight};
                   }
                   if(SURFACE==='milestones') {
                     // REQ-190：点击项目切换到 Git 里程碑视图，时间轴与卡片不得横向溢出。

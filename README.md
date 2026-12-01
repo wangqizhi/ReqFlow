@@ -66,6 +66,12 @@ ReqFlow 2.0 是面向个人开发者的 Windows 桌面工作台，使用 Go/MyGO
 
 执行具体命令时，请将示例路径和 `<项目ID>` 替换为实际值。CLI 默认输出单行 JSON，退出码为 0 或 1；`--pretty` 用于人工阅读。Windows 图形程序在部分终端中可能不直接显示输出，可使用管道、重定向或子进程读取。
 
+使用 ReqFlow 2.23.0 或更新版本，可在 Codex、Antigravity、Claude Code、DeepSeek Harness、Pi 或 ZCode 中说「在 ReqFlow 新建需求：优化搜索体验」。插件按当前目录匹配项目，无法匹配时会提示选择；成功后返回需求编号并保存到待执行列表。
+
+CLI 的 `item add --project <项目ID> --file <路径>` 支持用 UTF-8 JSON 录入多行正文、优先级和验收条件，例如 `{"body":"优化搜索体验\n在项目内保留搜索词","priority":"P1","criteria":["切换页面后保留搜索词"]}`。有供应商返回的实际 Token 数据时，可以通过 `--usage` 随需求写入。
+
+在「数据看板 → 任务 Token 消耗」选择「新建需求」，可结合项目和日期查看这类操作的总量和明细。插件从可匹配的本机会话读取实际用量。普通 CLI 写入不调用模型，缺少用量记录时不计入统计。
+
 可通过 `--data-dir` 或 `REQFLOW_DATA_DIR` 覆盖数据目录。插件运行记录默认位于用户主目录下的 `.reqflow-codex/`、`.reqflow-zcode/`、`.reqflow-pi/`、`.reqflow-opencode/`、`.reqflow-claude-code/`、`.reqflow-dsh/` 或 `.reqflow-antigravity/`，其中包含本地需求快照。
 
 - [完整 CLI 参考](docs/cli-reference.md)
