@@ -1,25 +1,38 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { defaultChatContextTokens, type AISettings } from '../core/ai';
+import { defaultChatContextTokens, type AIDraft, type AISettings } from '../core/ai';
 import {
   chatModelLabel, chatSources,
   type ChatCandidate as Draft, type ChatCandidateItem, type ChatHistoryEntry,
-  type ChatImage, type ChatMessage as Message, type ChatSource, type ChatSourceCounts,
+  type ChatImage, type ChatMessage as Message, type ChatPoolAction, type ChatSource, type ChatSourceCounts,
   type ChatSubmissionReceipt
 } from '../core/ai-chat';
 import { candidateKinds, mergeCandidateReply } from '../core/ai-candidate-review';
-import type { Item, Project } from '../core/domain';
-import type { AgentSession } from './agent-session';
+import { scheduledBatch, type Item, type Project } from '../core/domain';
+import { itemExecuting, type AgentSession } from './agent-session';
 import { bridge } from './api';
 import { useAIChatSession } from './ai-chat-session';
-import { ChatFlowPanel } from './chat-flow-panel';
+import { ChatFlowPanel, type InlineItemPatch } from './chat-flow-panel';
 import {
-  Check, CheckSquare, ChevronDown, Cpu, FileText, History, ImageIcon,
-  Layers, Plus, RefreshCw, Send, Settings, Square, Terminal, Wand, X
+  Check, CheckSquare, ChevronDown, Cpu, History, ImageIcon,
+  Layers, Plus, RefreshCw, Send, Settings, ShieldAlert, Square, Terminal, Trash, Wand, X
 } from './icons';
 import { renderMarkdown } from './markdown';
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-const TOOL_ACTIONS = { create: '新增建议', update: '修订建议', list: '查看建议' };
+const TOOL_ACTIONS: Record<string, string> = {
+  create: '新增需求',
+  update: '修改需求',
+  list: '查看建议',
+  delete: '删除需求',
+  inspect: '查看状态',
+};
+const POOL_ACTION_LABELS: Record<ChatPoolAction['action'], string> = {
+  create: '新增需求',
+  update: '修改需求',
+  delete: '删除需求',
+  inspect: '需求状态',
+};
+const REQ_NUMBER_RE = /\bREQ-\d+\b/gi;
 const CONTEXT_REFRESH_MS = 25 * 60 * 1000;
 const PROFILE_STORAGE_KEY = 'reqflow-chat-mode-profile';
 const SPLIT_WIDTH_KEY = 'reqflow-chat-mode-flow-width';
@@ -141,11 +154,14 @@ export interface ChatModeProps {
   agentSession?: AgentSession;
   busy: boolean;
   onInsertItems(session: string, items: ChatCandidateItem[]): Promise<ChatSubmissionReceipt[]>;
-  onQuickAddItem(body: string, title?: string): Promise<ChatSubmissionReceipt | null>;
+  onQuickAddItem(body: string, title?: string, draft?: Partial<AIDraft>): Promise<ChatSubmissionReceipt | null>;
+  onUpdateItem(id: string, patch: InlineItemPatch): Promise<boolean>;
+  onDeleteItem(id: string): Promise<boolean>;
   onOpenSettings(): void;
   onOpenDetail(item: Item): void;
+  onOpenEditModal(item: Item): void;
   onNewItem(): void;
-  onScheduleItem(item: Item): void;
+  onScheduleItems(ids: string[]): Promise<boolean> | void;
   onSubmitVerify(item: Item): void;
   onRevertItem(item: Item): void;
   onVerifyPass(item: Item): void;
@@ -153,6 +169,16 @@ export interface ChatModeProps {
   onReopenArchived(item: Item): void;
   onCopyPrompt(items: Item[]): void;
   notify(text: string, kind?: 'ok' | 'err'): void;
+}
+
+function getLiveStage(project: Project, item: Item, agentSession?: AgentSession) {
+  if (item.archived) return { key: 'archived' as const, label: '归档', editable: false };
+  if (itemExecuting(item, agentSession)) return { key: 'executing' as const, label: '执行中', editable: false };
+  if (item.status === 'pending_verification') return { key: 'pending_verification' as const, label: '待验证', editable: false };
+  if (item.status === 'in_progress' || (item.status === 'ready' && !!scheduledBatch(project, item))) {
+    return { key: 'schedule' as const, label: '排期表', editable: false };
+  }
+  return { key: 'pool' as const, label: '需求池', editable: true };
 }
 
 function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(): void }) {
@@ -255,9 +281,9 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
 }
 
 function ChatModeSession({
-  project, agentSession, busy, onInsertItems, onQuickAddItem, onOpenSettings,
-  onOpenDetail, onNewItem, onScheduleItem, onSubmitVerify, onRevertItem,
-  onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, notify
+  project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
+  onOpenSettings, onOpenDetail, onOpenEditModal, onNewItem, onScheduleItems, onSubmitVerify,
+  onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, notify
 }: ChatModeProps) {
   const { draft, sources, setSources, ready, warning, edit, persist, flush } = useAIChatSession(project.id);
   const { input, images, messages, drafts, outgoing } = draft;
@@ -585,13 +611,14 @@ function ChatModeSession({
         recordCanceled();
         return;
       }
-      const options = effectiveProfile
-        ? {
-            profileId: effectiveProfile.id,
-            model: effectiveProfile.model,
-            reasoningEffort: effectiveProfile.reasoningEffort,
-          }
-        : undefined;
+      const options = {
+        ...(effectiveProfile ? {
+          profileId: effectiveProfile.id,
+          model: effectiveProfile.model,
+          reasoningEffort: effectiveProfile.reasoningEffort,
+        } : {}),
+        allowPoolMutations: true,
+      };
 
       const call = (ctxToken: string) => bridge.aiRequirements!(
         project.id,
@@ -627,6 +654,114 @@ function ChatModeSession({
       const replyTime = new Date().toISOString();
       const reported = response.usage;
       let turn: Message[] = [];
+
+      // 处理聊天框直接触发的需求池增删改查：新增与修改在核对锁定边界后自动执行；删除列出详情等待用户确认
+      const resolvedPoolActions: ChatPoolAction[] = [];
+      for (const rawAct of response.poolActions || []) {
+        const entry: ChatPoolAction = { ...rawAct, id: rawAct.id || crypto.randomUUID() };
+        if (entry.blocked || entry.allowed === false) {
+          entry.state = 'blocked';
+          resolvedPoolActions.push(entry);
+          continue;
+        }
+        if (entry.action === 'inspect') {
+          entry.state = 'applied';
+          resolvedPoolActions.push(entry);
+          continue;
+        }
+        if (entry.action === 'delete') {
+          const liveTarget = entry.targetId ? project.items.find(i => i.id === entry.targetId) : undefined;
+          if (liveTarget) {
+            const live = getLiveStage(project, liveTarget, agentSession);
+            entry.stage = live.key;
+            entry.stageLabel = live.label;
+            entry.editable = live.editable;
+            if (!live.editable) {
+              entry.blocked = true;
+              entry.allowed = false;
+              entry.blockReason = `${liveTarget.number} 当前处于「${live.label}」（已排期之后），不可通过聊天删除，请先在右侧 Flow 回退到需求池后再操作。`;
+              entry.state = 'blocked';
+              resolvedPoolActions.push(entry);
+              continue;
+            }
+          }
+          entry.state = 'pending';
+          resolvedPoolActions.push(entry);
+          continue;
+        }
+        if (entry.action === 'create' && entry.draft) {
+          try {
+            const created = await onQuickAddItem(entry.draft.body, entry.draft.title, entry.draft);
+            if (created) {
+              entry.state = 'applied';
+              entry.resultId = created.id;
+              entry.resultNumber = created.number;
+              entry.number = created.number;
+              entry.targetId = created.id;
+              entry.stage = 'pool';
+              entry.stageLabel = '需求池';
+              setHighlightItemId(created.id);
+              notify(`已通过聊天新增需求：${created.number}`);
+            } else {
+              entry.state = 'failed';
+              entry.error = '新增需求失败，请点击重试';
+            }
+          } catch (err) {
+            entry.state = 'failed';
+            entry.error = (err as Error).message || '新增需求失败';
+          }
+          resolvedPoolActions.push(entry);
+          continue;
+        }
+        if (entry.action === 'update' && entry.targetId && entry.draft) {
+          const liveTarget = project.items.find(i => i.id === entry.targetId);
+          if (!liveTarget) {
+            entry.state = 'blocked';
+            entry.blocked = true;
+            entry.blockReason = '目标需求已不存在或已被删除。';
+            resolvedPoolActions.push(entry);
+            continue;
+          }
+          const live = getLiveStage(project, liveTarget, agentSession);
+          entry.stage = live.key;
+          entry.stageLabel = live.label;
+          entry.editable = live.editable;
+          if (!live.editable) {
+            entry.state = 'blocked';
+            entry.blocked = true;
+            entry.allowed = false;
+            entry.blockReason = `${liveTarget.number} 当前处于「${live.label}」（已排期之后），不可通过聊天修改，请先在右侧 Flow 回退到需求池后再操作。`;
+            resolvedPoolActions.push(entry);
+            continue;
+          }
+          try {
+            const ok = await onUpdateItem(liveTarget.id, {
+              title: entry.draft.title,
+              body: entry.draft.body,
+              type: entry.draft.type,
+              priority: entry.draft.priority,
+              criteria: entry.draft.criteria.join('\n'),
+              scheduledDate: liveTarget.scheduledDate,
+            });
+            if (ok) {
+              entry.state = 'applied';
+              entry.resultId = liveTarget.id;
+              entry.resultNumber = liveTarget.number;
+              setHighlightItemId(liveTarget.id);
+              notify(`已通过聊天更新需求：${liveTarget.number}`);
+            } else {
+              entry.state = 'failed';
+              entry.error = '更新需求失败，请点击重试';
+            }
+          } catch (err) {
+            entry.state = 'failed';
+            entry.error = (err as Error).message || '更新需求失败';
+          }
+          resolvedPoolActions.push(entry);
+          continue;
+        }
+        resolvedPoolActions.push(entry);
+      }
 
       if (reported) {
         const tpmValue = reported.tpm ?? Math.round((reported.tps || 0) * 60);
@@ -665,6 +800,7 @@ function ChatModeSession({
             reasoning: response.reasoning,
             toolCalls: response.toolCalls,
             changes,
+            poolActions: resolvedPoolActions.length ? resolvedPoolActions : undefined,
             sourceCounts: response.sourceCounts,
             model: response.model,
             time: replyTime,
@@ -820,6 +956,89 @@ function ChatModeSession({
       setSubmittingIds(prev => {
         const next = new Set(prev);
         next.delete(key);
+        return next;
+      });
+    }
+  }
+
+  function patchPoolAction(msgIndex: number, actionId: string, patch: Partial<ChatPoolAction>) {
+    edit(current => ({
+      messages: current.messages.map((msg, idx) => {
+        if (idx !== msgIndex || !msg.poolActions) return msg;
+        return {
+          ...msg,
+          poolActions: msg.poolActions.map(act => act.id === actionId ? { ...act, ...patch } : act),
+        };
+      }),
+    }));
+  }
+
+  async function runPoolAction(msgIndex: number, act: ChatPoolAction) {
+    const actionId = act.id || '';
+    if (!actionId || submittingIds.has(actionId)) return;
+    setSubmittingIds(prev => new Set(prev).add(actionId));
+    setError('');
+    try {
+      if (act.action === 'create' && act.draft) {
+        const created = await onQuickAddItem(act.draft.body, act.draft.title, act.draft);
+        if (created) {
+          patchPoolAction(msgIndex, actionId, {
+            state: 'applied', resultId: created.id, resultNumber: created.number,
+            number: created.number, targetId: created.id, stage: 'pool', stageLabel: '需求池', error: undefined,
+          });
+          setHighlightItemId(created.id);
+          notify(`已新增需求：${created.number}`);
+        } else {
+          patchPoolAction(msgIndex, actionId, { state: 'failed', error: '新增失败，请重试' });
+        }
+        return;
+      }
+      const liveTarget = act.targetId ? project.items.find(i => i.id === act.targetId) : undefined;
+      if (!liveTarget) {
+        patchPoolAction(msgIndex, actionId, { state: 'blocked', blocked: true, blockReason: '目标需求已不存在或已被删除。' });
+        return;
+      }
+      const live = getLiveStage(project, liveTarget, agentSession);
+      if (!live.editable) {
+        patchPoolAction(msgIndex, actionId, {
+          state: 'blocked', blocked: true, allowed: false, stage: live.key, stageLabel: live.label, editable: false,
+          blockReason: `${liveTarget.number} 当前处于「${live.label}」（已排期之后），不可通过聊天${act.action === 'delete' ? '删除' : '修改'}，请先在右侧 Flow 回退到需求池后再操作。`,
+        });
+        return;
+      }
+      if (act.action === 'delete') {
+        const ok = await onDeleteItem(liveTarget.id);
+        if (ok) {
+          patchPoolAction(msgIndex, actionId, { state: 'applied', error: undefined });
+          notify(`已从需求池删除 ${liveTarget.number}`);
+        } else {
+          patchPoolAction(msgIndex, actionId, { state: 'failed', error: '删除失败，请重试' });
+        }
+        return;
+      }
+      if (act.action === 'update' && act.draft) {
+        const ok = await onUpdateItem(liveTarget.id, {
+          title: act.draft.title,
+          body: act.draft.body,
+          type: act.draft.type,
+          priority: act.draft.priority,
+          criteria: act.draft.criteria.join('\n'),
+          scheduledDate: liveTarget.scheduledDate,
+        });
+        if (ok) {
+          patchPoolAction(msgIndex, actionId, { state: 'applied', resultId: liveTarget.id, resultNumber: liveTarget.number, error: undefined });
+          setHighlightItemId(liveTarget.id);
+          notify(`已更新需求：${liveTarget.number}`);
+        } else {
+          patchPoolAction(msgIndex, actionId, { state: 'failed', error: '更新失败，请重试' });
+        }
+      }
+    } catch (e) {
+      patchPoolAction(msgIndex, actionId, { state: 'failed', error: (e as Error).message || '操作失败' });
+    } finally {
+      setSubmittingIds(prev => {
+        const next = new Set(prev);
+        next.delete(actionId);
         return next;
       });
     }
@@ -1071,6 +1290,160 @@ function ChatModeSession({
                         </div>
                       )
                     ))}
+
+                    {!!message.poolActions?.length && (
+                      <div className="chat-pool-actions" role="region" aria-label="需求池调整">
+                        <div className="chat-pool-actions-head">
+                          <strong><Layers size={14} />需求池操作 · {message.poolActions.length} 项</strong>
+                        </div>
+                        <div className="chat-pool-action-list">
+                          {message.poolActions.map((act, aIdx) => {
+                            const actionId = act.id || `${msgIdx}-${aIdx}`;
+                            const liveItem = act.targetId ? project.items.find(i => i.id === act.targetId) : undefined;
+                            const liveStage = liveItem ? getLiveStage(project, liveItem, agentSession) : null;
+                            const stageKey = liveStage?.key || act.stage || 'pool';
+                            const stageLabel = liveStage?.label || act.stageLabel || (act.action === 'create' ? '需求池' : '未知');
+                            const running = submittingIds.has(actionId);
+                            const isBlocked = act.state === 'blocked' || act.blocked || act.allowed === false;
+                            return (
+                              <div key={actionId} className={`chat-pool-action-card state-${act.state || 'pending'}${isBlocked ? ' is-blocked' : ''}`}>
+                                <div className="chat-pool-action-top">
+                                  <span className={`chat-pool-op op-${act.action}`}>{POOL_ACTION_LABELS[act.action]}</span>
+                                  {(act.resultNumber || act.number || act.ref) && (
+                                    <code>{act.resultNumber || act.number || act.ref}</code>
+                                  )}
+                                  <span className={`chat-stage-pill stage-${stageKey}`} title="当前所处阶段">
+                                    {stageLabel}
+                                  </span>
+                                  {(act.draft?.title || act.title || liveItem?.title) && (
+                                    <strong className="chat-pool-action-title">{act.draft?.title || act.title || liveItem?.title}</strong>
+                                  )}
+                                </div>
+
+                                {act.reason && <p className="chat-pool-action-reason">{act.reason}</p>}
+
+                                {act.action === 'update' && act.draft && !isBlocked && (
+                                  <div className="chat-pool-diff">
+                                    {act.before?.body && act.before.body !== act.draft.body && (
+                                      <p className="chat-pool-before"><span>改前：</span>{act.before.body}</p>
+                                    )}
+                                    <p className="chat-pool-after"><span>改后：</span>{act.draft.body}</p>
+                                  </div>
+                                )}
+
+                                {act.action === 'create' && act.draft && (
+                                  <p className="chat-pool-after">{act.draft.body}</p>
+                                )}
+
+                                {act.action === 'delete' && !isBlocked && act.state === 'pending' && (
+                                  <p className="chat-pool-warn">
+                                    将从需求池永久删除 <code>{act.number || act.ref}</code>{act.title ? `「${act.title}」` : ''}，请确认：
+                                  </p>
+                                )}
+
+                                {isBlocked && act.blockReason && (
+                                  <p className="chat-pool-block" role="status">
+                                    <ShieldAlert size={13} />
+                                    <span>{act.blockReason}</span>
+                                  </p>
+                                )}
+
+                                {act.error && <p className="chat-pool-block" role="alert">{act.error}</p>}
+
+                                <div className="chat-pool-action-foot">
+                                  {act.state === 'applied' && act.action !== 'delete' && (act.resultId || act.targetId) && liveItem && (
+                                    <button
+                                      type="button"
+                                      className="btn sm chat-added-badge"
+                                      onClick={() => setHighlightItemId(act.resultId || act.targetId)}
+                                    >
+                                      <Check size={12} />
+                                      {act.action === 'create' ? `已新增 ${act.resultNumber || act.number}`
+                                        : act.action === 'update' ? `已更新 ${act.resultNumber || act.number}`
+                                          : '在右侧定位'}
+                                    </button>
+                                  )}
+                                  {act.state === 'applied' && act.action === 'delete' && (
+                                    <span className="chat-pool-done-text"><Check size={12} />已从需求池删除</span>
+                                  )}
+                                  {act.state === 'canceled' && (
+                                    <span className="muted">已取消删除</span>
+                                  )}
+                                  {isBlocked && liveItem && (
+                                    <button
+                                      type="button"
+                                      className="btn sm"
+                                      onClick={() => setHighlightItemId(liveItem.id)}
+                                    >
+                                      在右侧查看（{stageLabel}）
+                                    </button>
+                                  )}
+                                  {act.action === 'delete' && act.state === 'pending' && !isBlocked && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn sm danger"
+                                        disabled={running || busy}
+                                        onClick={() => void runPoolAction(msgIdx, act)}
+                                      >
+                                        <Trash size={12} />{running ? '删除中…' : '确认删除'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn sm"
+                                        disabled={running}
+                                        onClick={() => patchPoolAction(msgIdx, actionId, { state: 'canceled' })}
+                                      >
+                                        取消
+                                      </button>
+                                    </>
+                                  )}
+                                  {act.state === 'failed' && !isBlocked && (
+                                    <button
+                                      type="button"
+                                      className="btn sm primary"
+                                      disabled={running || busy}
+                                      onClick={() => void runPoolAction(msgIdx, act)}
+                                    >
+                                      {running ? '重试中…' : '重试'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {(() => {
+                      const mentionedNumbers = Array.from(new Set((message.content || '').match(REQ_NUMBER_RE)?.map(n => n.toUpperCase()) || []));
+                      const actionNums = new Set((message.poolActions || []).map(a => (a.resultNumber || a.number || '').toUpperCase()));
+                      const mentioned = mentionedNumbers
+                        .filter(num => !actionNums.has(num))
+                        .map(num => project.items.find(i => i.number.toUpperCase() === num))
+                        .filter((item): item is Item => !!item);
+                      if (!mentioned.length) return null;
+                      return (
+                        <div className="chat-mentioned-reqs" aria-label="涉及需求的当前状态">
+                          {mentioned.map(item => {
+                            const st = getLiveStage(project, item, agentSession);
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className={`chat-mentioned-chip stage-${st.key}`}
+                                title={`${item.number} · ${st.label}${item.title ? ' — ' + item.title : ''}（点击在右侧定位）`}
+                                onClick={() => setHighlightItemId(item.id)}
+                              >
+                                <code>{item.number}</code>
+                                <span>{st.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
 
                     {uniqueChanges.length > 0 && (
                       <div className="chat-req-checklist" role="region" aria-label="讨论出的需求勾选列表">
@@ -1491,13 +1864,16 @@ function ChatModeSession({
         onClearHighlight={() => setHighlightItemId(undefined)}
         onNewItem={onNewItem}
         onOpenDetail={onOpenDetail}
-        onScheduleItem={onScheduleItem}
+        onOpenEditModal={onOpenEditModal}
+        onUpdateItem={onUpdateItem}
+        onScheduleItems={onScheduleItems}
         onSubmitVerify={onSubmitVerify}
         onRevertItem={onRevertItem}
         onVerifyPass={onVerifyPass}
         onVerifyFail={onVerifyFail}
         onReopenArchived={onReopenArchived}
         onCopyPrompt={onCopyPrompt}
+        notify={notify}
       />
     </div>
   );

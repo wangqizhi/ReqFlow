@@ -8,13 +8,37 @@ export type ChatSource = typeof chatSources[number][0];
 export type ChatSources = Partial<Record<ChatSource, boolean>>;
 export type ChatSourceCounts = Partial<Record<ChatSource, number>>;
 export type ChatImage = { name: string; size: number; url: string };
-export type AIRequirementToolCall = { name: string; operations: ('create' | 'update' | 'list')[] };
+export type AIRequirementToolCall = { name: string; operations: ('create' | 'update' | 'list' | 'delete' | 'inspect')[] };
+export type ChatPoolAction = {
+  id?: string;
+  action: 'create' | 'update' | 'delete' | 'inspect';
+  ref?: string;
+  found?: boolean;
+  allowed?: boolean;
+  blocked?: boolean;
+  blockReason?: string;
+  targetId?: string;
+  number?: string;
+  title?: string;
+  stage?: 'pool' | 'schedule' | 'executing' | 'pending_verification' | 'archived';
+  stageLabel?: string;
+  editable?: boolean;
+  before?: AIDraft;
+  draft?: AIDraft;
+  reason?: string;
+  state?: 'pending' | 'applied' | 'blocked' | 'failed' | 'canceled';
+  resultNumber?: string;
+  resultId?: string;
+  error?: string;
+};
 /** REQ-319：本轮回复实际使用的模型供应商与模型。 */
 export type ChatModelInfo = { provider: string; model: string; kind?: 'api' | 'cli'; host?: string; reasoningEffort?: string };
 export const chatModelLabel = (info: ChatModelInfo) => [info.provider, info.model].filter(Boolean).join(' / ') + (info.reasoningEffort ? ` · ${info.reasoningEffort}` : '');
 export type ChatMessage = {
   role: 'user' | 'assistant'; content: string; time?: string; images?: ChatImage[]; reasoning?: string; model?: ChatModelInfo;
-  toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft; candidateId?: string; revisionId?: string; proposal?: boolean }[]; sourceCounts?: ChatSourceCounts;
+  toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft; candidateId?: string; revisionId?: string; proposal?: boolean }[];
+  poolActions?: ChatPoolAction[];
+  sourceCounts?: ChatSourceCounts;
   interrupted?: boolean;
 };
 export type ChatReviewField =

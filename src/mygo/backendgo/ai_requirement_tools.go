@@ -3,11 +3,47 @@ package backendgo
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
 const aiRequirementToolName = "edit_requirement_drafts"
+const aiPoolManageToolName = "manage_project_requirements"
 const aiRequirementDraftLimit = 20
+
+func aiPoolManageToolDefinition(anthropic bool) map[string]any {
+	schema := json.RawMessage(`{
+	  "type":"object",
+	  "required":["reply","operations"],
+	  "additionalProperties":false,
+	  "properties":{
+	    "reply":{"type":"string","description":"给用户的 Markdown 说明，需注明涉及需求当前所处阶段"},
+	    "operations":{"type":"array","minItems":1,"maxItems":10,"items":{
+	      "type":"object","required":["action"],"additionalProperties":false,
+	      "properties":{
+	        "action":{"type":"string","enum":["create","update","delete","inspect"]},
+	        "ref":{"type":"string","description":"update/delete/inspect 时必填，如 REQ-360、需求 ID 或标题"},
+	        "title":{"type":"string"},
+	        "body":{"type":"string"},
+	        "type":{"type":"string","enum":["feature","improvement","bug"]},
+	        "priority":{"type":"string","enum":["P0","P1","P2"]},
+	        "criteria":{"type":"array","items":{"type":"string"}},
+	        "reason":{"type":"string"}
+	      }
+	    }}
+	  }
+	}`)
+	tool := map[string]any{
+		"name":        aiPoolManageToolName,
+		"description": "对当前项目的需求池执行新增、修改、删除或查询需求状态。仅处于「需求池」的需求可被修改或删除；已进入排期表、执行中、待验证或归档的需求将被锁定拒绝并提示先回退。",
+	}
+	if anthropic {
+		tool["input_schema"] = schema
+		return tool
+	}
+	tool["parameters"] = schema
+	return map[string]any{"type": "function", "function": tool}
+}
 
 func aiRequirementToolDefinition(anthropic bool) map[string]any {
 	schema := json.RawMessage(`{
@@ -43,10 +79,12 @@ func aiRequirementToolDefinition(anthropic bool) map[string]any {
 }
 
 type aiRequirementToolResponse struct {
-	calls     []map[string]any
-	reasoning []string
-	invalid   bool
-	rejected  bool
+	calls           []map[string]any
+	poolCalls       []map[string]any
+	allowPoolManage bool
+	reasoning       []string
+	invalid         bool
+	rejected        bool
 }
 
 func (r *aiRequirementToolResponse) addReasoning(text string) {
@@ -57,15 +95,23 @@ func (r *aiRequirementToolResponse) addReasoning(text string) {
 
 func (r *aiRequirementToolResponse) add(name string, input any) {
 	call, ok := input.(map[string]any)
-	if name != aiRequirementToolName || !ok || len(r.calls) >= aiRequirementDraftLimit {
+	if !ok {
 		r.invalid = true
 		return
 	}
-	r.calls = append(r.calls, call)
+	if name == aiRequirementToolName && len(r.calls) < aiRequirementDraftLimit {
+		r.calls = append(r.calls, call)
+		return
+	}
+	if r.allowPoolManage && name == aiPoolManageToolName && len(r.poolCalls) < aiRequirementDraftLimit {
+		r.poolCalls = append(r.poolCalls, call)
+		return
+	}
+	r.invalid = true
 }
 
 func (r *aiRequirementToolResponse) called() bool {
-	return r.invalid || len(r.calls) > 0
+	return r.invalid || len(r.calls) > 0 || len(r.poolCalls) > 0
 }
 
 func normalizeAIRequirementDraft(item map[string]any) (map[string]any, error) {
@@ -86,7 +132,188 @@ func normalizeAIRequirementDraft(item map[string]any) (map[string]any, error) {
 	return map[string]any{"title": title, "body": body, "type": kind, "priority": priority, "criteria": criteria}, nil
 }
 
+func findProjectRequirementByRef(project map[string]any, ref string) map[string]any {
+	key := strings.TrimSpace(ref)
+	if key == "" || project == nil {
+		return nil
+	}
+	items := aiArray(project["items"])
+	lower := strings.ToLower(key)
+	for _, raw := range items {
+		item := aiMap(raw)
+		if aiString(item["id"]) == key || strings.EqualFold(aiString(item["number"]), key) {
+			return item
+		}
+	}
+	for _, raw := range items {
+		item := aiMap(raw)
+		if strings.EqualFold(strings.TrimSpace(aiString(item["title"])), key) {
+			return item
+		}
+	}
+	var matched map[string]any
+	for _, raw := range items {
+		item := aiMap(raw)
+		title := strings.ToLower(aiString(item["title"]))
+		if title != "" && strings.Contains(title, lower) {
+			if matched != nil {
+				return nil
+			}
+			matched = item
+		}
+	}
+	return matched
+}
+
+func aiStringSlice(value any) []string {
+	list := aiArray(value)
+	out := make([]string, 0, len(list))
+	for _, entry := range list {
+		if text, ok := entry.(string); ok {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+func resolvePoolOperations(project map[string]any, ops []any) ([]any, []string, error) {
+	if len(ops) == 0 || len(ops) > 10 {
+		return nil, nil, errors.New("需求池操作数量无效，请重试")
+	}
+	resolved := make([]any, 0, len(ops))
+	names := make([]string, 0, len(ops))
+	for _, raw := range ops {
+		op := aiMap(raw)
+		action := aiString(op["action"])
+		if !coreIn(action, "create", "update", "delete", "inspect") {
+			return nil, nil, errors.New("需求池操作类型无效，请重试")
+		}
+		names = append(names, action)
+		reason := aiLimit(strings.TrimSpace(aiString(op["reason"])), 300)
+		if action == "create" {
+			input := map[string]any{
+				"title":    aiString(op["title"]),
+				"body":     aiString(op["body"]),
+				"type":     aiString(op["type"]),
+				"priority": aiString(op["priority"]),
+				"criteria": aiArray(op["criteria"]),
+			}
+			if input["type"] == "" {
+				input["type"] = "feature"
+			}
+			if input["priority"] == "" {
+				input["priority"] = "P1"
+			}
+			if _, ok := op["criteria"]; !ok {
+				input["criteria"] = []any{}
+			}
+			draft, err := normalizeAIRequirementDraft(input)
+			if err != nil {
+				return nil, nil, err
+			}
+			resolved = append(resolved, map[string]any{
+				"action":     "create",
+				"allowed":    true,
+				"stage":      "pool",
+				"stageLabel": "需求池",
+				"editable":   true,
+				"draft":      draft,
+				"reason":     reason,
+			})
+			continue
+		}
+		ref := strings.TrimSpace(aiString(op["ref"]))
+		target := findProjectRequirementByRef(project, ref)
+		if target == nil {
+			resolved = append(resolved, map[string]any{
+				"action":      action,
+				"ref":         ref,
+				"found":       false,
+				"allowed":     false,
+				"blocked":     true,
+				"blockReason": fmt.Sprintf("当前项目中未找到与「%s」匹配的需求，请核对编号或标题。", ref),
+			})
+			continue
+		}
+		stageKey, stageLabel, editable := requirementStageInfo(project, target)
+		number := aiString(target["number"])
+		entry := map[string]any{
+			"action":     action,
+			"ref":        ref,
+			"found":      true,
+			"targetId":   aiString(target["id"]),
+			"number":     number,
+			"title":      aiString(target["title"]),
+			"stage":      stageKey,
+			"stageLabel": stageLabel,
+			"editable":   editable,
+			"reason":     reason,
+		}
+		if action == "inspect" {
+			entry["allowed"] = true
+			entry["before"] = map[string]any{
+				"title":    aiString(target["title"]),
+				"body":     aiString(target["body"]),
+				"type":     aiString(target["type"]),
+				"priority": aiString(target["priority"]),
+				"criteria": aiStringSlice(target["criteria"]),
+			}
+			resolved = append(resolved, entry)
+			continue
+		}
+		if !editable {
+			verb := "修改"
+			if action == "delete" {
+				verb = "删除"
+			}
+			entry["allowed"] = false
+			entry["blocked"] = true
+			entry["blockReason"] = fmt.Sprintf("%s 当前处于「%s」（已排期之后），不可通过聊天%s，请先在右侧 Flow 回退到需求池后再操作。", number, stageLabel, verb)
+			resolved = append(resolved, entry)
+			continue
+		}
+		before := map[string]any{
+			"title":    aiString(target["title"]),
+			"body":     aiString(target["body"]),
+			"type":     aiString(target["type"]),
+			"priority": aiString(target["priority"]),
+			"criteria": aiStringSlice(target["criteria"]),
+		}
+		entry["before"] = before
+		if action == "delete" {
+			entry["allowed"] = true
+			resolved = append(resolved, entry)
+			continue
+		}
+		// update
+		merged := map[string]any{
+			"title":    aiString(target["title"]),
+			"body":     aiString(target["body"]),
+			"type":     aiString(target["type"]),
+			"priority": aiString(target["priority"]),
+			"criteria": aiArray(target["criteria"]),
+		}
+		for _, field := range []string{"title", "body", "type", "priority", "criteria"} {
+			if value, ok := op[field]; ok && value != nil {
+				merged[field] = value
+			}
+		}
+		draft, err := normalizeAIRequirementDraft(merged)
+		if err != nil {
+			return nil, nil, err
+		}
+		entry["allowed"] = true
+		entry["draft"] = draft
+		resolved = append(resolved, entry)
+	}
+	return resolved, names, nil
+}
+
 func (r *aiRequirementToolResponse) result(text string, drafts []any) (map[string]any, error) {
+	return r.resultWithProject(text, drafts, nil)
+}
+
+func (r *aiRequirementToolResponse) resultWithProject(text string, drafts []any, project map[string]any) (map[string]any, error) {
 	if r.invalid {
 		return nil, errors.New("AI 返回的候选需求工具调用无效，请重试")
 	}
@@ -95,7 +322,8 @@ func (r *aiRequirementToolResponse) result(text string, drafts []any) (map[strin
 		replies = append(replies, text)
 	}
 	var changes []any
-	traces := make([]map[string]any, 0, len(r.calls))
+	var poolActions []any
+	traces := make([]map[string]any, 0, len(r.calls)+len(r.poolCalls))
 	for _, call := range r.calls {
 		reply := strings.TrimSpace(aiString(call["reply"]))
 		batch := aiArray(call["changes"])
@@ -112,14 +340,44 @@ func (r *aiRequirementToolResponse) result(text string, drafts []any) (map[strin
 		}
 		traces = append(traces, map[string]any{"name": aiRequirementToolName, "operations": operations})
 	}
-	items, err := applyAIRequirementChanges(drafts, changes)
-	if err != nil {
-		return nil, err
+	for _, call := range r.poolCalls {
+		reply := strings.TrimSpace(aiString(call["reply"]))
+		batch := aiArray(call["operations"])
+		resolved, operations, err := resolvePoolOperations(project, batch)
+		if err != nil {
+			return nil, err
+		}
+		if reply != "" && reply != text {
+			replies = append(replies, reply)
+		}
+		poolActions = append(poolActions, resolved...)
+		traces = append(traces, map[string]any{"name": aiPoolManageToolName, "operations": operations})
+	}
+	var items []any
+	if len(changes) > 0 {
+		var err error
+		items, err = applyAIRequirementChanges(drafts, changes)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(replies) == 0 {
-		replies = append(replies, "已更新本轮候选需求。")
+		if len(poolActions) > 0 {
+			replies = append(replies, "已解析本轮需求池调整请求。")
+		} else {
+			replies = append(replies, "已更新本轮候选需求。")
+		}
 	}
-	return map[string]any{"reply": strings.Join(replies, "\n\n"), "items": items, "toolCalls": traces}, nil
+	out := map[string]any{"reply": strings.Join(replies, "\n\n"), "toolCalls": traces}
+	if len(changes) > 0 {
+		out["items"] = items
+	} else {
+		out["items"] = nil
+	}
+	if len(poolActions) > 0 {
+		out["poolActions"] = poolActions
+	}
+	return out, nil
 }
 
 func applyAIRequirementChanges(drafts, changes []any) ([]any, error) {

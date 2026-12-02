@@ -448,7 +448,76 @@
       await click(addBtn);
       await waitFor(() => document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('三屏聊天测试需求'));
       const hasAddedBadge = targetCard.textContent.includes('已入池');
-      checks.chatMode = { ok: has3Panes && hasStages && hasHarness && cancelCalled && calls === 2 && hasTokenAndTpm && hasAddedBadge, stages, cancelCalled, calls, metricsText, hasAddedBadge };
+
+      // REQ-357 / REQ-358：验证弱化分割线、经典亮色侧栏及三主题下中右统一色调
+      const root = document.documentElement;
+      const origTheme = root.dataset.theme;
+      const themeChecks = {};
+      try {
+        for (const theme of ['classic', 'cream', 'dark']) {
+          if (theme === 'classic') delete root.dataset.theme;
+          else root.dataset.theme = theme;
+          const chatBg = getComputedStyle(document.querySelector('.chat-pane')).backgroundColor;
+          const flowBg = getComputedStyle(document.querySelector('.chat-flow-panel')).backgroundColor;
+          const sideBg = getComputedStyle(document.querySelector('.side')).backgroundColor;
+          const resizerBg = getComputedStyle(document.querySelector('.chat-mode-resizer')).backgroundColor;
+          const rgb = sideBg.match(/\d+/g).map(Number);
+          const sideIsLight = (rgb[0] + rgb[1] + rgb[2]) / 3 > 200;
+          themeChecks[theme] = {
+            ok: chatBg === flowBg && (theme !== 'classic' || sideIsLight) && (resizerBg === 'rgba(0, 0, 0, 0)' || resizerBg === 'transparent'),
+            chatBg, flowBg, sideBg, resizerBg,
+          };
+        }
+      } finally {
+        if (origTheme) root.dataset.theme = origTheme;
+        else delete root.dataset.theme;
+      }
+
+      // REQ-360：验证右侧 Flow 卡片点击直接原地内联编辑并保存（不丢失聊天上下文）
+      const poolCard = [...document.querySelectorAll('.chat-flow-stage.stage-pool .chat-flow-card')].find(el => el.textContent.includes('三屏聊天测试需求'));
+      await click(poolCard.querySelector('.chat-flow-card-text'));
+      await waitFor(() => !!poolCard.querySelector('.chat-flow-inline-editor'));
+      const inlineBody = poolCard.querySelector('.chat-flow-inline-editor textarea[aria-label="需求说明"]');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(inlineBody, '原地内联编辑后的需求说明');
+      inlineBody.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      await click(poolCard.querySelector('.chat-flow-inline-editor button[type="submit"]'));
+      await waitFor(() => !poolCard.querySelector('.chat-flow-inline-editor') && document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('原地内联编辑后的需求说明'));
+      const inlineEditKeptChat = document.querySelector('.chat-feed').textContent.includes('三屏聊天测试需求');
+
+      // REQ-359：验证右侧 Flow 需求池支持多选并批量排期
+      const poolCheckboxes = [...document.querySelectorAll('.chat-flow-stage.stage-pool .chat-flow-check')];
+      await click(poolCheckboxes[0]);
+      if (poolCheckboxes.length > 1) await click(poolCheckboxes[1]);
+      await waitFor(() => !!document.querySelector('.chat-flow-batch-bar button.primary'));
+      await click(document.querySelector('.chat-flow-batch-bar button.primary'));
+      await waitFor(() => document.querySelector('.chat-flow-stage.stage-schedule').textContent.includes('三屏聊天测试需求'));
+
+      // REQ-360：验证聊天框增删改需求池、显示状态及已排期需求锁定提示
+      const wsNow = await window.reqflow.getWorkspace();
+      const activeProject = wsNow.state.projects.find(pr => pr.items.some(i => i.title === '三屏聊天测试需求'));
+      const scheduledItem = activeProject.items.find(i => i.title === '三屏聊天测试需求');
+      window.reqflow.aiRequirements = async () => ({
+        ok: true,
+        reply: `已处理请求，涉及 ${scheduledItem.number}（排期表）。`,
+        poolActions: [
+          { action: 'create', allowed: true, stage: 'pool', stageLabel: '需求池', editable: true, draft: { title: '聊天直建需求', body: '聊天框直接写入需求池', type: 'feature', priority: 'P1', criteria: [] } },
+          { action: 'update', found: true, allowed: false, blocked: true, targetId: scheduledItem.id, number: scheduledItem.number, title: scheduledItem.title, stage: 'schedule', stageLabel: '排期表', editable: false, blockReason: `${scheduledItem.number} 当前处于「排期表」（已排期之后），不可通过聊天修改，请先在右侧 Flow 回退到需求池后再操作。` },
+        ],
+        model: { provider: 'UI Test', model: 'chat-mode-model' },
+        usage: { capacity: 256000, contextTokens: 1400, inputTokens: 200, outputTokens: 100, tps: 30, tpm: 30000, elapsedMs: 600, estimated: false },
+      });
+      await setVal('帮我新建一条需求，再改一下已排期的条目');
+      await click(document.querySelector('.harness-composer button[type="submit"]'));
+      await waitFor(() => document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('聊天直建需求'));
+      const hasLockedHint = document.querySelector('.chat-feed').textContent.includes('不可通过聊天修改');
+      const hasStagePill = [...document.querySelectorAll('.chat-stage-pill')].some(el => el.textContent.trim() === '排期表');
+
+      checks.chatMode = {
+        ok: has3Panes && hasStages && hasHarness && cancelCalled && calls === 2 && hasTokenAndTpm && hasAddedBadge &&
+          Object.values(themeChecks).every(v => v.ok) && inlineEditKeptChat && hasLockedHint && hasStagePill,
+        stages, cancelCalled, calls, metricsText, hasAddedBadge, themeChecks, inlineEditKeptChat, hasLockedHint, hasStagePill,
+      };
     } finally {
       window.reqflow.aiRequirements = origReq;
       window.reqflow.getAIRequirementProgress = origProg;

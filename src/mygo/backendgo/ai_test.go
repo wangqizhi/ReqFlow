@@ -840,3 +840,92 @@ func TestAIRequirementCancelProfileAndStreamSnapshot(t *testing.T) {
 		t.Fatal("canceled request did not exit in time")
 	}
 }
+
+func TestAIRequirementPoolManageAndScheduleLock(t *testing.T) {
+	b := NewBackend(t.TempDir(), "", "test")
+	ws, err := b.Workspace.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectID := aiString(aiMap(aiArray(aiMap(ws["state"])["projects"])[0])["id"])
+	if _, err := b.Workspace.Mutate(map[string]any{"op": "item", "project": projectID, "title": "需求池条目", "body": "待调整正文", "type": "feature", "priority": "P1", "criteria": ""}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Workspace.Mutate(map[string]any{"op": "item", "project": projectID, "title": "已排期条目", "body": "排期中正文", "type": "feature", "priority": "P1", "criteria": ""}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ws, _ = b.Workspace.Get()
+	items := aiArray(aiMap(aiArray(aiMap(ws["state"])["projects"])[0])["items"])
+	poolNumber := aiString(aiMap(items[0])["number"])
+	schedID := aiString(aiMap(items[1])["id"])
+	schedNumber := aiString(aiMap(items[1])["number"])
+	if _, err := b.Workspace.Mutate(map[string]any{"op": "generate", "project": projectID, "ids": []any{schedID}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ws, _ = b.Workspace.Get()
+	batchID := aiString(aiMap(aiArray(aiMap(aiArray(aiMap(ws["state"])["projects"])[0])["batches"])[0])["id"])
+	if _, err := b.Workspace.Mutate(map[string]any{"op": "submit", "project": projectID, "batch": batchID}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		tools := aiArray(payload["tools"])
+		if len(tools) != 2 {
+			t.Errorf("expected 2 tools when allowPoolMutations=true, got %d", len(tools))
+		}
+		args, _ := json.Marshal(map[string]any{
+			"reply": "已检查两项需求状态。",
+			"operations": []any{
+				map[string]any{"action": "update", "ref": poolNumber, "body": "修改后的需求池正文"},
+				map[string]any{"action": "update", "ref": schedNumber, "body": "试图改已排期"},
+				map[string]any{"action": "delete", "ref": poolNumber, "reason": "重复需求"},
+				map[string]any{"action": "create", "title": "聊天直接新增", "body": "直接写入需求池的新需求", "type": "improvement", "priority": "P0", "criteria": []any{"支持验收"}},
+			},
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{
+				"content": "",
+				"tool_calls": []any{map[string]any{"function": map[string]any{
+					"name":      aiPoolManageToolName,
+					"arguments": string(args),
+				}}},
+			}}},
+		})
+	}))
+	defer server.Close()
+
+	if _, err := b.saveAISettings(aiTestSettings(server.URL)); err != nil {
+		t.Fatal(err)
+	}
+	prep, _, err := b.InvokeAI("ai:requirements:context", []any{projectID, map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := aiString(aiMap(prep)["token"])
+	val, _, err := b.InvokeAI("ai:requirements", []any{
+		projectID, "chat", "改一下需求", []any{}, []any{}, "current", []any{}, token, "",
+		map[string]any{"allowPoolMutations": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := aiArray(aiMap(val)["poolActions"])
+	if len(actions) != 4 {
+		t.Fatalf("expected 4 poolActions, got %#v", val)
+	}
+	a0, a1, a2, a3 := aiMap(actions[0]), aiMap(actions[1]), aiMap(actions[2]), aiMap(actions[3])
+	if a0["allowed"] != true || a0["stageLabel"] != "需求池" || aiString(aiMap(a0["draft"])["body"]) != "修改后的需求池正文" {
+		t.Fatalf("pool update invalid: %#v", a0)
+	}
+	if a1["allowed"] != false || a1["blocked"] != true || a1["stageLabel"] != "排期表" || !strings.Contains(aiString(a1["blockReason"]), "回退") {
+		t.Fatalf("scheduled item must be locked: %#v", a1)
+	}
+	if a2["allowed"] != true || a2["action"] != "delete" || a2["stageLabel"] != "需求池" {
+		t.Fatalf("pool delete invalid: %#v", a2)
+	}
+	if a3["allowed"] != true || a3["action"] != "create" || aiString(aiMap(a3["draft"])["title"]) != "聊天直接新增" {
+		t.Fatalf("pool create invalid: %#v", a3)
+	}
+}

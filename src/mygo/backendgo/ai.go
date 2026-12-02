@@ -203,7 +203,11 @@ func requestAI(s AISettings, system, content string, trace func(AIRequestEvent),
 		}
 	}
 	if requestContext.requirements != nil && !requestContext.withoutTools {
-		payload["tools"] = []any{aiRequirementToolDefinition(anthropic)}
+		toolDefs := []any{aiRequirementToolDefinition(anthropic)}
+		if requestContext.requirements.allowPoolManage {
+			toolDefs = append(toolDefs, aiPoolManageToolDefinition(anthropic))
+		}
+		payload["tools"] = toolDefs
 	}
 	client := DesktopHTTPClient(60 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("AI 调用不允许重定向") }
@@ -349,6 +353,10 @@ func parseRequirementReply(text string, chat bool) (map[string]any, error) {
 }
 
 func parseRequirementResponse(text string, chat bool, drafts []any) (map[string]any, error) {
+	return parseRequirementResponseWithProject(text, chat, drafts, nil, false)
+}
+
+func parseRequirementResponseWithProject(text string, chat bool, drafts []any, project map[string]any, allowPoolManage bool) (map[string]any, error) {
 	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "\ufeff"))
 	payload := aiStripFence(text)
 	var value map[string]any
@@ -371,9 +379,9 @@ func parseRequirementResponse(text string, chat bool, drafts []any) (map[string]
 		return map[string]any{"reply": text, "items": nil}, nil
 	}
 	if chat && coreHas(value, "tool") {
-		var tools aiRequirementToolResponse
+		tools := aiRequirementToolResponse{allowPoolManage: allowPoolManage}
 		tools.add(aiString(value["tool"]), value["arguments"])
-		return tools.result(aiString(value["reply"]), drafts)
+		return tools.resultWithProject(aiString(value["reply"]), drafts, project)
 	}
 	reply, ok := value["reply"].(string)
 	if !ok {
@@ -518,6 +526,18 @@ const aiRequirementToolFallback = `
 当前连接通过 JSON 调用工具。只讨论时仍直接回复 Markdown。变更候选时只返回一个 JSON 对象，参数和工具相同。例如：
 {"tool":"edit_requirement_drafts","arguments":{"reply":"已补充验收条件。","changes":[{"action":"update","id":"从 currentDrafts 复制实际 ID","criteria":["新的验收条件"]}]}}
 changes 每项的 action 是 create、update 或 list。list 仅填 action。需求字段为 title、body、type（feature/improvement/bug）、priority（P0/P1/P2）、criteria（字符串数组）。`
+
+const aiRequirementPoolManageSystem = `
+当前处于聊天模式，你可以调用 manage_project_requirements 工具直接对当前项目的需求池执行新增（create）、修改（update）、删除（delete）或查询状态（inspect）。
+规则：
+1. 当用户明确要求直接新增、修改、删除或查询已有需求（例如按 REQ-xxx 编号、标题或描述指代 recentRequirements 中的条目）时，优先调用 manage_project_requirements，并在 reply 中明确注明涉及需求当前所处阶段（需求池 / 排期表 / 执行中 / 待验证 / 归档）。
+2. 仅处于「需求池」（editable=true）的需求允许修改或删除；处于「排期表 / 执行中 / 待验证 / 归档」的已排期之后需求不可通过聊天修改或删除，必须提示用户先在右侧 Flow 回退到需求池后再操作（仍可调用 manage_project_requirements 让系统展示锁定状态）。
+3. 删除需求需由用户在对话卡片中二次确认，不要声称已完成删除；仍在头脑风暴讨论中的新想法仍使用 edit_requirement_drafts 生成勾选列表供用户点击加入。`
+
+const aiRequirementPoolManageFallback = `
+直接调整当前项目需求池时可返回：
+{"tool":"manage_project_requirements","arguments":{"reply":"已定位 REQ-360（当前状态：需求池），准备修改正文。","operations":[{"action":"update","ref":"REQ-360","body":"更新后的说明"}]}}
+operations 每项的 action 为 create、update、delete 或 inspect。`
 
 func requirementChatImages(value any) ([]aiImage, error) {
 	const maxBytes = 5 * 1024 * 1024
@@ -668,7 +688,11 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	allowPoolMutations := false
 	if opts := aiMap(aiArg(args, 9)); opts != nil {
+		if allow, ok := opts["allowPoolMutations"].(bool); ok {
+			allowPoolMutations = allow
+		}
 		if profileID := strings.TrimSpace(aiString(opts["profileId"])); profileID != "" {
 			matched := false
 			for _, profile := range s.Profiles {
@@ -707,6 +731,9 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	system := aiRequirementSystem
 	if chat {
 		system = aiRequirementChatSystem
+		if allowPoolMutations {
+			system += aiRequirementPoolManageSystem
+		}
 		contextMap["currentDrafts"] = drafts
 		if requirementClarificationAsked(discussion) {
 			contextMap["clarificationAsked"] = true
@@ -720,7 +747,7 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var tools aiRequirementToolResponse
+	tools := aiRequirementToolResponse{allowPoolManage: allowPoolMutations}
 	var usage aiChatUsage
 	trace := b.aiTrace(s)
 	if chat {
@@ -763,8 +790,12 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 			}
 		}
 		requestContext.chatUsage = &usage
+		fallbackPrompt := aiRequirementToolFallback
+		if allowPoolMutations {
+			fallbackPrompt += aiRequirementPoolManageFallback
+		}
 		if s.Kind == "cli" {
-			system += aiRequirementToolFallback
+			system += fallbackPrompt
 		} else {
 			requestContext.requirements = &tools
 		}
@@ -780,6 +811,10 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 		if requestContext.requirements != nil && !requestContext.withoutTools {
 			definition, _ := json.Marshal(aiRequirementToolDefinition(s.Format == "anthropic"))
 			budgetPrompt += string(definition)
+			if allowPoolMutations {
+				poolDef, _ := json.Marshal(aiPoolManageToolDefinition(s.Format == "anthropic"))
+				budgetPrompt += string(poolDef)
+			}
 		}
 		payload, tokens, count, err := budgetChatHistory(contextMap, discussion, budgetPrompt, len(images), s.chatContextCapacity())
 		if err != nil {
@@ -795,7 +830,11 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 		requestContext.progress = nil // The provider already rejected the streaming payload.
 		requestContext.streamSnapshot = nil
 		started = time.Now()
-		text, err = send(system + aiRequirementToolFallback)
+		fallback := aiRequirementToolFallback
+		if allowPoolMutations {
+			fallback += aiRequirementPoolManageFallback
+		}
+		text, err = send(system + fallback)
 	}
 	elapsed := time.Since(started)
 	if err != nil {
@@ -809,9 +848,9 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	}
 	var result map[string]any
 	if tools.called() {
-		result, err = tools.result(text, drafts)
+		result, err = tools.resultWithProject(text, drafts, p)
 	} else {
-		result, err = parseRequirementResponse(text, chat, drafts)
+		result, err = parseRequirementResponseWithProject(text, chat, drafts, p, allowPoolMutations)
 	}
 	if err != nil {
 		return nil, err
@@ -819,7 +858,7 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	if len(tools.reasoning) > 0 {
 		result["reasoning"] = strings.Join(tools.reasoning, "\n\n")
 	}
-	if chat && result["items"] == nil && needsRequirementDraftPass(aiString(result["reply"]), discussion, drafts) {
+	if chat && result["items"] == nil && result["poolActions"] == nil && needsRequirementDraftPass(aiString(result["reply"]), discussion, drafts) {
 		// REQ-315：模型只追问未建候选时，自动补一轮整理，让第一版候选与追问同时出现。
 		draftContext := requestContext
 		draftContext.requirements, draftContext.withoutTools = nil, true

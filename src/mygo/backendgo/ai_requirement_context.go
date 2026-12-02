@@ -20,6 +20,23 @@ type preparedRequirementContext struct {
 	context requirementContext
 }
 
+func requirementStageInfo(project, item map[string]any) (stageKey, stageLabel string, editable bool) {
+	if item["archived"] == true {
+		return "archived", "归档", false
+	}
+	if ActiveAIExecution(item) != nil {
+		return "executing", "执行中", false
+	}
+	status := aiString(item["status"])
+	if status == "pending_verification" {
+		return "pending_verification", "待验证", false
+	}
+	if status == "in_progress" || (status == "ready" && ScheduledBatch(project, item) != nil) {
+		return "schedule", "排期表", false
+	}
+	return "pool", "需求池", true
+}
+
 func collectRequirementContext(project map[string]any, sources map[string]any, chat bool) requirementContext {
 	result := requirementContext{fields: map[string]any{}, counts: map[string]int{}, files: []string{}}
 	enabled := func(key string) bool { return sources[key] != false }
@@ -50,10 +67,26 @@ func collectRequirementContext(project map[string]any, sources map[string]any, c
 	if enabled("requirements") {
 		recent := []any{}
 		all := aiArray(project["items"])
-		for i := len(all) - 1; i >= 0 && len(recent) < 40; i-- {
-			item := aiSubset(aiMap(all[i]), "number", "title", "body", "type", "priority", "status", "criteria")
+		// 优先包含未归档需求（需求池/排期表/待验证），剩余名额补充最近归档需求，避免归档条目挤出当前活跃需求
+		appendItem := func(raw map[string]any) {
+			item := aiSubset(raw, "id", "number", "title", "body", "type", "priority", "status", "criteria")
 			item["body"] = aiLimit(aiString(item["body"]), 3000)
+			_, stageLabel, editable := requirementStageInfo(project, raw)
+			item["stage"] = stageLabel
+			item["editable"] = editable
 			recent = append(recent, item)
+		}
+		for i := len(all) - 1; i >= 0 && len(recent) < 40; i-- {
+			raw := aiMap(all[i])
+			if raw["archived"] != true {
+				appendItem(raw)
+			}
+		}
+		for i := len(all) - 1; i >= 0 && len(recent) < 40; i-- {
+			raw := aiMap(all[i])
+			if raw["archived"] == true {
+				appendItem(raw)
+			}
 		}
 		result.fields["recentRequirements"] = recent
 		result.counts["requirements"] = len(recent)

@@ -22,6 +22,8 @@ import { SettingsPage, settingsTabs, type SettingsPageHandle } from './settings'
 import { GuidanceField, FileMentionTextarea } from './guide-fields';
 import { AIRequirements } from './ai-requirements';
 import { ChatMode } from './chat-mode';
+import type { InlineItemPatch } from './chat-flow-panel';
+import type { AIDraft } from '../core/ai';
 import type { ChatCandidateItem, ChatSubmissionReceipt } from '../core/ai-chat';
 import { ProjectCreate } from './project-create';
 import { ProjectManager } from './project-manager';
@@ -379,22 +381,51 @@ export default function App() {
     return receipts as ChatSubmissionReceipt[];
   }
 
-  async function quickAddChatRequirement(body: string, title = ''): Promise<ChatSubmissionReceipt | null> {
+  async function quickAddChatRequirement(body: string, title = '', draft?: Partial<AIDraft>): Promise<ChatSubmissionReceipt | null> {
     if (!p) return null;
     const r = await act({
       op: 'item',
       project: p.id,
-      title,
-      body,
-      type: 'feature',
-      priority: 'P1',
+      title: draft?.title ?? title,
+      body: draft?.body ?? body,
+      type: draft?.type || 'feature',
+      priority: draft?.priority || 'P1',
       executor: 'ai',
-      criteria: '',
+      criteria: Array.isArray(draft?.criteria) ? draft!.criteria.join('\n') : '',
     }, true);
     if (!r) return null;
     const updated = r.projects.find(project => project.id === p.id);
     const added = updated?.items[updated.items.length - 1];
     return added ? { id: added.id, number: added.number } : null;
+  }
+
+  async function updateChatRequirement(id: string, patch: InlineItemPatch): Promise<boolean> {
+    if (!p) return false;
+    const existing = p.items.find(item => item.id === id);
+    if (!existing) return false;
+    const r = await act({
+      op: 'item',
+      project: p.id,
+      id,
+      title: patch.title,
+      body: patch.body,
+      type: patch.type,
+      priority: patch.priority,
+      criteria: patch.criteria,
+      executor: existing.executor || 'ai',
+      scheduledDate: patch.scheduledDate || '',
+      aiValidation: existing.aiValidation,
+      attachments: existing.attachments,
+    }, true);
+    if (r) notify(`已保存 ${existing.number}`);
+    return !!r;
+  }
+
+  async function deleteChatRequirement(id: string): Promise<boolean> {
+    if (!p) return false;
+    const r = await act({ op: 'deleteItem', project: p.id, id }, true);
+    if (r) setSelected(ids => ids.filter(itemId => itemId !== id));
+    return !!r;
   }
 
   async function openAIWorkspace() {
@@ -1049,16 +1080,17 @@ export default function App() {
     return list;
   }, [stale, p, allInProgress, batch, agentSession]);
 
-  async function generate(ids = picked.map((i) => i.id)) {
+  async function generate(ids = picked.map((i) => i.id)): Promise<boolean> {
     const r = await act({ op: 'generate', ids });
-    if (!r) return;
+    if (!r) return false;
     const pr = r.projects.find((x) => x.id === p?.id)!;
     const b = pr.batches[0];
     // 界面没有「确认提交」步骤：生成即提交，需求直接进入执行中（CLI 仍可 generate/submit 分步）
-    if (!await act({ op: 'submit', batch: b.id }, true)) return;
+    if (!await act({ op: 'submit', batch: b.id }, true)) return false;
     setBatchId(b.id);
     setSelected([]);
     notify(`已排期 ${ids.length} 条需求，进入待开发`);
+    return true;
   }
 
   async function rescheduleStale() {
@@ -1305,7 +1337,7 @@ export default function App() {
         </div>) : null;
 
   return (
-    <div className={"app" + (bridge.windowControl ? " desktop-app" : "")}>
+    <div className={"app" + (bridge.windowControl ? " desktop-app" : "") + (mode === 'CHAT' ? " chat-shell" : "")}>
       {toast && <div className={'toast ' + toast.kind}>{toast.text}</div>}
 
       <aside className="side">
@@ -1426,15 +1458,18 @@ export default function App() {
             busy={busy}
             onInsertItems={insertChatCandidates}
             onQuickAddItem={quickAddChatRequirement}
+            onUpdateItem={updateChatRequirement}
+            onDeleteItem={deleteChatRequirement}
             onOpenSettings={() => { setSettingsTab('ai'); setMode('SETTINGS'); }}
             onOpenDetail={item => { setEditing(item); setModal('detail'); }}
+            onOpenEditModal={item => edit(item)}
             onNewItem={() => edit()}
-            onScheduleItem={item => void generate([item.id])}
+            onScheduleItems={ids => generate(ids)}
             onSubmitVerify={item => void submitItem(item)}
             onRevertItem={item => void revertItem(item)}
             onVerifyPass={item => void recordPass(item)}
             onVerifyFail={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('verify'); }}
-            onReopenArchived={item => { setEditing(item); setNote(''); setModal('regress'); }}
+            onReopenArchived={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('regress'); }}
             onCopyPrompt={items => void copyPrompt(items)}
             notify={notify}
           />

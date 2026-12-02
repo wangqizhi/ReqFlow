@@ -11,7 +11,7 @@ import { renderMarkdown } from './markdown';
 import { itemExecuting } from './agent-session';
 
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-const toolActions = { create: '新增候选', update: '修改候选', list: '查看候选' };
+const toolActions: Record<string, string> = { create: '新增候选', update: '修改候选', list: '查看候选', delete: '删除需求', inspect: '查看状态' };
 const contextRefreshMs = 25 * 60 * 1000;
 const narrowWindow = '(max-width: 860px)';
 const progressLabels: Record<string, string> = {
