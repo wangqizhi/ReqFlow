@@ -449,10 +449,36 @@
       await waitFor(() => document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('三屏聊天测试需求'));
       const hasAddedBadge = targetCard.textContent.includes('已入池');
 
-      // REQ-357 / REQ-358：验证弱化分割线、经典亮色侧栏及三主题下中右统一色调
+      // REQ-366：顶部工具行已移除，历史与新建会话融入底部输入区工具栏
+      const noTopHeader = !document.querySelector('.chat-pane-head');
+      const bottomToolLabels = [...document.querySelectorAll('.harness-bar-left .harness-session-btn')].map(el => el.textContent.trim());
+      const bottomToolsOk = bottomToolLabels.includes('历史') && bottomToolLabels.includes('新建会话');
+
+      // REQ-365：输入区选项浮层点击外部（含输入框）可关闭，点击触发器可切换
+      const modelTrigger = document.querySelector('[data-popover-trigger="model"]');
+      await click(modelTrigger);
+      await waitFor(() => !!document.querySelector('.harness-popover'));
+      textarea.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      await waitFor(() => !document.querySelector('.harness-popover'));
+      await click(modelTrigger);
+      await waitFor(() => !!document.querySelector('.harness-popover'));
+      await click(modelTrigger);
+      await waitFor(() => !document.querySelector('.harness-popover'));
+      const popoverOutsideCloseOk = true;
+
+      // REQ-363：消息无外边框，输入框与消息区无硬分隔线（使用渐变过渡）
+      const assistantStyle = getComputedStyle(document.querySelector('.chat-msg.assistant'));
+      const composerWrapStyle = getComputedStyle(document.querySelector('.harness-composer-wrap'));
+      const seamlessChatOk = assistantStyle.borderTopWidth === '0px' &&
+        (assistantStyle.backgroundColor === 'rgba(0, 0, 0, 0)' || assistantStyle.backgroundColor === 'transparent') &&
+        composerWrapStyle.borderTopWidth === '0px';
+
+      // REQ-357 / REQ-358 / REQ-364：验证弱化分割线、经典亮色侧栏、三主题中右统一色调及暗色勾选列表无绿底
       const root = document.documentElement;
       const origTheme = root.dataset.theme;
       const themeChecks = {};
+      let darkChecklistNoGreen = false;
+      let darkSubmittedBg = '';
       try {
         for (const theme of ['classic', 'cream', 'dark']) {
           if (theme === 'classic') delete root.dataset.theme;
@@ -463,6 +489,12 @@
           const resizerBg = getComputedStyle(document.querySelector('.chat-mode-resizer')).backgroundColor;
           const rgb = sideBg.match(/\d+/g).map(Number);
           const sideIsLight = (rgb[0] + rgb[1] + rgb[2]) / 3 > 200;
+          if (theme === 'dark') {
+            darkSubmittedBg = getComputedStyle(targetCard).backgroundColor;
+            const subRgb = (darkSubmittedBg.match(/\d+/g) || [0, 0, 0]).map(Number);
+            // 暗色下已入池条目不能是偏绿底色（原 --ok-soft 为 rgb(29, 51, 38)）
+            darkChecklistNoGreen = darkSubmittedBg !== 'rgb(29, 51, 38)' && !(subRgb[1] > subRgb[0] + 10 && subRgb[1] > subRgb[2] + 5);
+          }
           themeChecks[theme] = {
             ok: chatBg === flowBg && (theme !== 'classic' || sideIsLight) && (resizerBg === 'rgba(0, 0, 0, 0)' || resizerBg === 'transparent'),
             chatBg, flowBg, sideBg, resizerBg,
@@ -473,17 +505,18 @@
         else delete root.dataset.theme;
       }
 
-      // REQ-360：验证右侧 Flow 卡片点击直接原地内联编辑并保存（不丢失聊天上下文）
+      // REQ-360：验证右侧 Flow 卡片点击弹出浮层编辑并保存（不原地编辑、不丢失聊天上下文）
       const poolCard = [...document.querySelectorAll('.chat-flow-stage.stage-pool .chat-flow-card')].find(el => el.textContent.includes('三屏聊天测试需求'));
       await click(poolCard.querySelector('.chat-flow-card-text'));
-      await waitFor(() => !!poolCard.querySelector('.chat-flow-inline-editor'));
-      const inlineBody = poolCard.querySelector('.chat-flow-inline-editor textarea[aria-label="需求说明"]');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(inlineBody, '原地内联编辑后的需求说明');
-      inlineBody.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor(() => !!document.querySelector('.requirement-dialog'));
+      const noInlineEditor = !document.querySelector('.chat-flow-inline-editor');
+      const modalBody = document.querySelector('.requirement-dialog textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(modalBody, '浮层编辑后的需求说明');
+      modalBody.dispatchEvent(new Event('input', { bubbles: true }));
       await new Promise(resolve => setTimeout(resolve, 40));
-      await click(poolCard.querySelector('.chat-flow-inline-editor button[type="submit"]'));
-      await waitFor(() => !poolCard.querySelector('.chat-flow-inline-editor') && document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('原地内联编辑后的需求说明'));
-      const inlineEditKeptChat = document.querySelector('.chat-feed').textContent.includes('三屏聊天测试需求');
+      await click(button('保存需求'));
+      await waitFor(() => !document.querySelector('.requirement-dialog') && document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('浮层编辑后的需求说明'));
+      const modalEditKeptChat = noInlineEditor && document.querySelector('.chat-feed').textContent.includes('三屏聊天测试需求');
 
       // REQ-359：验证右侧 Flow 需求池支持多选并批量排期
       const poolCheckboxes = [...document.querySelectorAll('.chat-flow-stage.stage-pool .chat-flow-check')];
@@ -513,10 +546,51 @@
       const hasLockedHint = document.querySelector('.chat-feed').textContent.includes('不可通过聊天修改');
       const hasStagePill = [...document.querySelectorAll('.chat-stage-pill')].some(el => el.textContent.trim() === '排期表');
 
+      // REQ-362：聊天模式下数据看板 / 设置 / 帮助均可展开并收起回三屏聊天，不丢失未发送草稿与对话
+      await setVal('保留中的草稿文本');
+      let drawerCollapsibleOk = true;
+      for (const [label, selector] of [['数据看板', '.chat-drawer-stats .stats-panel'], ['设置', '.chat-drawer-settings .settings-page'], ['帮助 · CLI 参考', '.chat-drawer-help .help-panel.help-embedded']]) {
+        await click([...document.querySelectorAll('.side-foot button')].find(el => el.textContent.includes(label)));
+        await waitFor(() => !!document.querySelector('.chat-drawer-panel') && !!document.querySelector(selector));
+        await click(document.querySelector('.chat-drawer-collapse'));
+        await waitFor(() => !document.querySelector('.chat-drawer-panel'));
+        drawerCollapsibleOk &&= document.querySelector('.harness-input').value === '保留中的草稿文本' && document.querySelector('.chat-feed').textContent.includes('三屏聊天测试需求');
+      }
+
+      // REQ-367：验证 @ 搜索当前项目文件并插入相对路径，以及 /new 新建会话
+      const setValWithCaret = async text => {
+        textarea.focus();
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, text);
+        textarea.setSelectionRange(text.length, text.length);
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 60));
+      };
+      await setValWithCaret('看看 @');
+      await waitFor(() => !!document.querySelector('.harness-suggest-menu'));
+      let atFileSearchOk = true;
+      if (activeProject.dir && !activeProject.dir.startsWith('ssh://')) {
+        await waitFor(() => document.querySelectorAll('.harness-suggest-item').length > 0);
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await waitFor(() => !document.querySelector('.harness-suggest-menu'));
+        atFileSearchOk = /看看 @[^\s]+ $/.test(textarea.value);
+      } else {
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await waitFor(() => !document.querySelector('.harness-suggest-menu'));
+      }
+      await setValWithCaret('/new');
+      await waitFor(() => !!document.querySelector('.harness-suggest-menu') && document.querySelector('.harness-suggest-menu').textContent.includes('/new'));
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await waitFor(() => !document.querySelector('.harness-suggest-menu') && !!document.querySelector('.chat-empty') && textarea.value === '');
+      const slashNewOk = !!document.querySelector('.chat-empty') && textarea.value === '';
+
       checks.chatMode = {
         ok: has3Panes && hasStages && hasHarness && cancelCalled && calls === 2 && hasTokenAndTpm && hasAddedBadge &&
-          Object.values(themeChecks).every(v => v.ok) && inlineEditKeptChat && hasLockedHint && hasStagePill,
-        stages, cancelCalled, calls, metricsText, hasAddedBadge, themeChecks, inlineEditKeptChat, hasLockedHint, hasStagePill,
+          noTopHeader && bottomToolsOk && popoverOutsideCloseOk && seamlessChatOk && darkChecklistNoGreen &&
+          Object.values(themeChecks).every(v => v.ok) && modalEditKeptChat && hasLockedHint && hasStagePill &&
+          drawerCollapsibleOk && atFileSearchOk && slashNewOk,
+        stages, cancelCalled, calls, metricsText, hasAddedBadge, noTopHeader, bottomToolsOk,
+        popoverOutsideCloseOk, seamlessChatOk, darkChecklistNoGreen, darkSubmittedBg, themeChecks,
+        modalEditKeptChat, hasLockedHint, hasStagePill, drawerCollapsibleOk, atFileSearchOk, slashNewOk,
       };
     } finally {
       window.reqflow.aiRequirements = origReq;

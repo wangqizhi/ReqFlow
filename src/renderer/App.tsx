@@ -21,8 +21,7 @@ import { ProjectBrowser } from './browser';
 import { SettingsPage, settingsTabs, type SettingsPageHandle } from './settings';
 import { GuidanceField, FileMentionTextarea } from './guide-fields';
 import { AIRequirements } from './ai-requirements';
-import { ChatMode } from './chat-mode';
-import type { InlineItemPatch } from './chat-flow-panel';
+import { ChatMode, type ChatItemPatch } from './chat-mode';
 import type { AIDraft } from '../core/ai';
 import type { ChatCandidateItem, ChatSubmissionReceipt } from '../core/ai-chat';
 import { ProjectCreate } from './project-create';
@@ -160,9 +159,11 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
   const [mode, setMode] = useState<'FLOW' | 'CHAT' | 'CONTENT' | 'SETTINGS' | 'STATS' | 'EXECUTING'>('FLOW');
+  const [chatDrawer, setChatDrawer] = useState<'stats' | 'settings' | 'help' | null>(null);
   const mainModeRef = useRef<'FLOW' | 'CHAT'>('FLOW');
   useEffect(() => {
     if (mode === 'FLOW' || mode === 'CHAT') mainModeRef.current = mode;
+    if (mode !== 'CHAT') setChatDrawer(null);
   }, [mode]);
   const [deleting, setDeleting] = useState<Project | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string } | null>(null); // REQ-111 文件夹删除确认
@@ -358,6 +359,7 @@ export default function App() {
 
   function switchProject(id: string) {
     setMode(current => current === 'CHAT' ? 'CHAT' : 'FLOW');
+    setChatDrawer(null);
     setNewMenu(false);
     setBackgroundEditing(false);
     setPid(id); setSelected([]); setBatchId(''); setQuery(''); setTabState(savedTab(id));
@@ -399,7 +401,7 @@ export default function App() {
     return added ? { id: added.id, number: added.number } : null;
   }
 
-  async function updateChatRequirement(id: string, patch: InlineItemPatch): Promise<boolean> {
+  async function updateChatRequirement(id: string, patch: ChatItemPatch): Promise<boolean> {
     if (!p) return false;
     const existing = p.items.find(item => item.id === id);
     if (!existing) return false;
@@ -1390,9 +1392,34 @@ export default function App() {
         <button className={'side-label side-label-action' + (mode === 'EXECUTING' ? ' active' : '')} aria-current={mode === 'EXECUTING' ? 'page' : undefined} onClick={() => { setMode('EXECUTING'); setNewMenu(false); }}>执行中 <span className="small-count">{globalExecuting.length}</span></button>
         </>}
         <div className="side-foot">
-          <button className={'btn plain' + (mode === 'STATS' ? ' active' : '')} aria-current={mode === 'STATS' ? 'page' : undefined} onClick={() => { setMode('STATS'); setNewMenu(false); }}><BarChart />数据看板</button>
-          <button className="btn plain" aria-current={mode === 'SETTINGS' ? 'page' : undefined} onClick={() => { setMode('SETTINGS'); setNewMenu(false); }}><Settings />设置</button>
-          <div className="side-help-update"><button className="btn plain" title="帮助 · CLI 参考" onClick={() => setHelpOpen(true)}>
+          <button
+            className={'btn plain' + (mode === 'STATS' || (mode === 'CHAT' && chatDrawer === 'stats') ? ' active' : '')}
+            aria-current={mode === 'STATS' || (mode === 'CHAT' && chatDrawer === 'stats') ? 'page' : undefined}
+            onClick={() => {
+              setNewMenu(false);
+              if (mode === 'CHAT') setChatDrawer(current => current === 'stats' ? null : 'stats');
+              else setMode('STATS');
+            }}
+          ><BarChart />数据看板</button>
+          <button
+            className={'btn plain' + (mode === 'SETTINGS' || (mode === 'CHAT' && chatDrawer === 'settings') ? ' active' : '')}
+            aria-current={mode === 'SETTINGS' || (mode === 'CHAT' && chatDrawer === 'settings') ? 'page' : undefined}
+            onClick={() => {
+              setNewMenu(false);
+              if (mode === 'CHAT') {
+                if (chatDrawer === 'settings') settingsPage.current?.requestLeave();
+                else setChatDrawer('settings');
+              } else setMode('SETTINGS');
+            }}
+          ><Settings />设置</button>
+          <div className="side-help-update"><button
+            className={'btn plain' + (mode === 'CHAT' && chatDrawer === 'help' ? ' active' : '')}
+            title="帮助 · CLI 参考"
+            onClick={() => {
+              if (mode === 'CHAT') setChatDrawer(current => current === 'help' ? null : 'help');
+              else setHelpOpen(true);
+            }}
+          >
             <HelpCircle size={15} />帮助 · CLI 参考
           </button><UpdateButton /></div>
           <p className="side-hint">本地工作区 · 数据保存在本机</p>
@@ -1452,27 +1479,108 @@ export default function App() {
             </div></article>;
           })}
         </>}</div></div> : mode === 'CONTENT' ? <ContentWorkspace projects={data.projects} prompts={data.contextPrompts || []} busy={busy} apply={act} notify={notify} /> : mode === 'CHAT' && p ? (
-          <ChatMode
-            project={p}
-            agentSession={agentSession}
-            busy={busy}
-            onInsertItems={insertChatCandidates}
-            onQuickAddItem={quickAddChatRequirement}
-            onUpdateItem={updateChatRequirement}
-            onDeleteItem={deleteChatRequirement}
-            onOpenSettings={() => { setSettingsTab('ai'); setMode('SETTINGS'); }}
-            onOpenDetail={item => { setEditing(item); setModal('detail'); }}
-            onOpenEditModal={item => edit(item)}
-            onNewItem={() => edit()}
-            onScheduleItems={ids => generate(ids)}
-            onSubmitVerify={item => void submitItem(item)}
-            onRevertItem={item => void revertItem(item)}
-            onVerifyPass={item => void recordPass(item)}
-            onVerifyFail={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('verify'); }}
-            onReopenArchived={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('regress'); }}
-            onCopyPrompt={items => void copyPrompt(items)}
-            notify={notify}
-          />
+          <div className="chat-workspace-host">
+            <div className={'chat-workspace-base' + (chatDrawer ? ' under-drawer' : '')} aria-hidden={!!chatDrawer || undefined}>
+              <ChatMode
+                project={p}
+                agentSession={agentSession}
+                busy={busy}
+                onInsertItems={insertChatCandidates}
+                onQuickAddItem={quickAddChatRequirement}
+                onUpdateItem={updateChatRequirement}
+                onDeleteItem={deleteChatRequirement}
+                onOpenSettings={() => { setSettingsTab('ai'); setChatDrawer('settings'); }}
+                onOpenDetail={item => { setEditing(item); setModal('detail'); }}
+                onOpenEditModal={item => edit(item)}
+                onNewItem={() => edit()}
+                onScheduleItems={ids => generate(ids)}
+                onSubmitVerify={item => void submitItem(item)}
+                onRevertItem={item => void revertItem(item)}
+                onVerifyPass={item => void recordPass(item)}
+                onVerifyFail={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('verify'); }}
+                onReopenArchived={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('regress'); }}
+                onCopyPrompt={items => void copyPrompt(items)}
+                notify={notify}
+              />
+            </div>
+
+            {chatDrawer && (
+              <section className="chat-drawer-panel" role="region" aria-label={chatDrawer === 'stats' ? '数据看板' : chatDrawer === 'settings' ? '设置' : '帮助 · CLI 参考'}>
+                <header className="chat-drawer-head">
+                  <div className="chat-drawer-title">
+                    {chatDrawer === 'stats' && <><BarChart size={16} /><strong>数据看板</strong></>}
+                    {chatDrawer === 'settings' && <><Settings size={16} /><strong>设置</strong></>}
+                    {chatDrawer === 'help' && <><HelpCircle size={16} /><strong>帮助 · CLI 参考</strong></>}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn sm chat-drawer-collapse"
+                    aria-label="收起并返回聊天"
+                    disabled={chatDrawer === 'settings' && settingsBusy}
+                    onClick={() => {
+                      if (chatDrawer === 'settings') settingsPage.current?.requestLeave();
+                      else setChatDrawer(null);
+                    }}
+                  >
+                    <ChevronDown size={14} />收起
+                  </button>
+                </header>
+
+                {chatDrawer === 'stats' && (
+                  <div className="chat-drawer-body chat-drawer-stats">
+                    <StatsPanel workspace={data} />
+                  </div>
+                )}
+
+                {chatDrawer === 'settings' && (
+                  <div className="chat-drawer-body chat-drawer-settings">
+                    <nav className="chat-drawer-tabs" role="tablist" aria-label="设置分类">
+                      {allSettingsTabs.map(([id, title]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          aria-selected={settingsTab === id}
+                          className={settingsTab === id ? 'on' : ''}
+                          disabled={settingsBusy}
+                          onClick={() => setSettingsTab(id)}
+                        >
+                          {title}
+                          {id === 'agents' && modsUpdates > 0 && <span className="small-count">{modsUpdates}</span>}
+                        </button>
+                      ))}
+                    </nav>
+                    <div className="chat-drawer-settings-content">
+                      {settingsModsTab && <ModsPage tab={settingsTab} projectDir={p?.dir} onUpdateCountChange={setModsUpdates} notify={notify} />}
+                      <div className="settings-host" style={settingsModsTab ? { display: 'none' } : undefined}>
+                        <SettingsPage
+                          ref={settingsPage}
+                          tab={settingsTab}
+                          project={p}
+                          onBusyChange={setSettingsBusy}
+                          onLeave={() => { setChatDrawer(null); void load({ quiet: true }); }}
+                          notify={notify}
+                          onArchived={() => void load({ quiet: true })}
+                          onExport={async () => {
+                            const result = await bridge.getWorkspace();
+                            if (!result.ok) throw Error(result.error || '读取工作区失败');
+                            download(JSON.stringify(result.state, null, 2), 'reqflow-backup.json');
+                            notify('全部数据已导出');
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {chatDrawer === 'help' && (
+                  <div className="chat-drawer-body chat-drawer-help">
+                    <HelpOverlay embedded onClose={() => setChatDrawer(null)} />
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
         ) : <>
         <section className="title-row">
           <div>

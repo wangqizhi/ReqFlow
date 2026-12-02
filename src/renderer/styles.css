@@ -1893,37 +1893,94 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .app.chat-shell > .side .side-foot { border-top: 1px solid var(--chat-divider); padding-top: 6px; }
 .app.chat-shell > .side .btn.plain { color: var(--chat-side-ink); font-size: 12.5px; padding: 6px 8px; }
 .app.chat-shell > .side .btn.plain:hover { background: var(--chat-side-hover); }
+.app.chat-shell > .side .btn.plain.active {
+  background: var(--chat-side-active);
+  color: var(--accent-dark);
+  font-weight: 600;
+}
 .app.chat-shell > .side .side-hint { color: var(--chat-side-muted); }
 .app.chat-shell > .side .side-project-scroll::-webkit-scrollbar-thumb { background-color: color-mix(in srgb, var(--chat-side-ink) 20%, transparent); }
 
-/* 中间聊天区（与右侧 Flow 统一 --chat-surface 色调，弱化分割线） */
+/* REQ-362：聊天模式可收起的数据看板 / 设置 / 帮助抽屉（保留底层聊天实例） */
+.chat-workspace-host {
+  position: relative; flex: 1; min-height: 0; min-width: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.chat-workspace-base {
+  flex: 1; min-height: 0; min-width: 0;
+  display: flex; flex-direction: column;
+}
+.chat-workspace-base.under-drawer { pointer-events: none; }
+.chat-drawer-panel {
+  position: absolute; inset: 0; z-index: 18;
+  display: flex; flex-direction: column;
+  background: var(--bg); overflow: hidden;
+}
+.chat-drawer-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 18px; background: var(--chat-surface);
+  border-bottom: 1px solid var(--chat-divider); flex-shrink: 0;
+}
+.chat-drawer-title {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 14.5px; color: var(--ink);
+}
+.chat-drawer-title svg { color: var(--accent); flex-shrink: 0; }
+.chat-drawer-collapse { white-space: nowrap; flex-shrink: 0; }
+.chat-drawer-body {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+}
+.chat-drawer-stats { padding: 16px 20px; overflow: hidden; }
+.chat-drawer-stats > .stats-panel {
+  flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; margin-bottom: 0;
+}
+.chat-drawer-stats > .stats-panel > .stats-filters,
+.chat-drawer-stats > .stats-panel > .stats-kpis,
+.chat-drawer-stats > .stats-panel > .stats-tabs { flex-shrink: 0; }
+.chat-drawer-stats .stats-tab-panel {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+}
+.chat-drawer-tabs {
+  display: flex; align-items: center; gap: 6px; padding: 10px 18px;
+  border-bottom: 1px solid var(--line); background: var(--panel-2);
+  overflow-x: auto; flex-shrink: 0;
+}
+.chat-drawer-tabs button {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 11px; border-radius: 7px; border: 1px solid transparent;
+  font-size: 12.5px; color: var(--ink-2); white-space: nowrap; flex-shrink: 0;
+}
+.chat-drawer-tabs button:hover:not(.on) { background: var(--panel-3); color: var(--ink); }
+.chat-drawer-tabs button.on {
+  background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent-dark); font-weight: 600;
+}
+.chat-drawer-settings-content {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 18px 22px 28px;
+}
+.chat-drawer-help { padding: 0; overflow: hidden; }
+.help-panel.help-embedded {
+  width: 100%; height: 100%; max-width: none;
+  border: 0; border-radius: 0; box-shadow: none;
+}
+
+/* 中间聊天区（与右侧 Flow 统一 --chat-surface 色调，消息无边框并与输入框渐变融合） */
 .chat-pane {
   position: relative; display: flex; flex-direction: column;
   min-width: 0; min-height: 0; background: var(--chat-surface);
 }
-.chat-pane-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 9px 18px; background: var(--chat-surface); border-bottom: 1px solid var(--chat-divider); flex-shrink: 0;
-}
-.chat-pane-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.chat-pane-title svg { color: var(--accent); flex-shrink: 0; }
-.chat-pane-title h2 { margin: 0; font-size: 15.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-mode-tag {
-  font-size: 11px; padding: 1px 8px; border-radius: 99px;
-  background: var(--accent-soft); color: var(--accent-dark); white-space: nowrap; flex-shrink: 0;
-}
-.chat-pane-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.chat-pane-actions .btn { white-space: nowrap; flex-shrink: 0; }
 
 .chat-discard-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-  padding: 10px 18px; background: var(--warn-soft); border-bottom: 1px solid var(--warn-line);
-  font-size: 13px; color: var(--ink-2); flex-shrink: 0;
+  margin-bottom: 8px; padding: 8px 12px; border-radius: 9px;
+  background: var(--warn-soft); border: 1px solid var(--warn-line);
+  font-size: 12.5px; color: var(--ink-2); flex-shrink: 0;
 }
-.chat-discard-actions { display: flex; align-items: center; gap: 8px; }
+.chat-discard-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
 .chat-feed {
-  flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px 24px;
+  flex: 1; min-height: 0; overflow-y: auto; padding: 18px 22px 34px;
   display: flex; flex-direction: column; gap: 14px;
 }
 .chat-feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -1938,16 +1995,18 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .chat-empty h3 { margin: 0 0 8px; font-size: 16px; color: var(--ink); }
 .chat-empty p { margin: 0; font-size: 13.5px; line-height: 1.65; }
 
+/* REQ-363：聊天消息去除外边框与卡片割裂感，自然融入聊天背景 */
 .chat-msg {
-  max-width: 100%; border-radius: 12px; padding: 12px 15px;
-  border: 1px solid var(--line); background: var(--panel); box-shadow: 0 1px 2px rgba(28, 25, 23, 0.04);
+  max-width: 100%; border-radius: 12px; padding: 8px 4px;
+  border: 0; background: transparent; box-shadow: none;
 }
 .chat-msg.user {
-  align-self: flex-end; max-width: 84%;
-  background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  align-self: flex-end; max-width: 84%; padding: 10px 14px;
+  background: color-mix(in srgb, var(--accent-soft) 78%, var(--chat-surface));
+  border: 0;
 }
-.chat-msg.assistant { align-self: stretch; }
-.chat-msg.streaming { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.chat-msg.assistant { align-self: stretch; background: transparent; border: 0; }
+.chat-msg.streaming { background: transparent; border: 0; }
 .chat-interrupted-pill {
   display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px;
   background: var(--warn-soft); color: var(--warn-ink); margin-bottom: 6px;
@@ -2033,7 +2092,7 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .chat-req-item:first-child { border-top: 0; }
 .chat-req-item.submitted { background: var(--ok-soft); }
 .chat-req-item-main { display: flex; align-items: flex-start; gap: 9px; flex: 1; min-width: 0; }
-.chat-req-item-main > input[type="checkbox"] { margin-top: 3px; flex-shrink: 0; }
+.chat-req-item-main > input[type="checkbox"] { margin-top: 3px; flex-shrink: 0; accent-color: var(--accent); }
 .chat-req-item-content { flex: 1; min-width: 0; }
 .chat-req-item-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; margin-bottom: 4px; }
 .chat-req-item-title { font-size: 13.5px; color: var(--ink); overflow-wrap: anywhere; }
@@ -2048,8 +2107,44 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 }
 .chat-added-badge:hover { background: var(--ok-soft); border-color: var(--ok); }
 
+/* REQ-364：暗色主题下「讨论出的需求」勾选列表移除绿色底色，贴合暗色体系并保留选中/已入池区分 */
+:root[data-theme="dark"] .chat-req-checklist {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: var(--panel);
+}
+:root[data-theme="dark"] .chat-req-checklist-head {
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--panel));
+  border-bottom-color: var(--line);
+}
+:root[data-theme="dark"] .chat-req-item {
+  background: var(--panel);
+  border-top-color: var(--line);
+}
+:root[data-theme="dark"] .chat-req-item:hover {
+  background: var(--panel-3);
+}
+:root[data-theme="dark"] .chat-req-item.selected {
+  background: color-mix(in srgb, var(--accent-soft) 40%, var(--panel));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+:root[data-theme="dark"] .chat-req-item.submitted {
+  background: var(--panel-2);
+}
+:root[data-theme="dark"] .chat-req-item.submitted .chat-req-item-title {
+  color: var(--ink-2);
+}
+:root[data-theme="dark"] .chat-added-badge {
+  background: var(--panel-3);
+  color: var(--accent-dark);
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+}
+:root[data-theme="dark"] .chat-added-badge:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
 .chat-scroll-latest {
-  position: absolute; right: 22px; bottom: 168px; z-index: 4;
+  position: absolute; right: 22px; bottom: 168px; z-index: 6;
   box-shadow: var(--shadow); background: var(--panel);
 }
 .chat-alerts {
@@ -2081,10 +2176,15 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .chat-history-item small { font-size: 11px; color: var(--muted); }
 .chat-history-messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 
-/* Harness 风格底部输入框 */
+/* Harness 风格底部输入框（REQ-363：去除硬分隔线，与消息区通过渐变平滑衔接） */
 .harness-composer-wrap {
-  position: relative; padding: 10px 18px 14px; background: var(--chat-surface);
-  border-top: 1px solid var(--chat-divider); flex-shrink: 0;
+  position: relative; padding: 8px 18px 14px; background: var(--chat-surface);
+  border-top: 0; flex-shrink: 0;
+}
+.harness-composer-wrap::before {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 30px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--chat-surface));
 }
 .harness-composer {
   display: flex; flex-direction: column; background: var(--chat-card);
@@ -2179,6 +2279,42 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 }
 .harness-token-grid span { font-size: 11px; color: var(--muted); }
 .harness-token-grid strong { font-size: 13.5px; font-variant-numeric: tabular-nums; }
+
+/* REQ-366 / REQ-367：底部会话操作按钮与 @ /new 快捷补全浮层 */
+.harness-session-btn { flex-shrink: 0; }
+.harness-suggest-menu { width: min(460px, calc(100% - 36px)); }
+.harness-suggest-list {
+  display: flex; flex-direction: column; gap: 3px;
+  max-height: 240px; overflow-y: auto;
+}
+.harness-suggest-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 6px 9px; border-radius: 7px; border: 1px solid transparent;
+  color: var(--ink); font-size: 12.5px;
+}
+.harness-suggest-item:hover { background: var(--panel-2); }
+.harness-suggest-item.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent-dark);
+}
+.harness-suggest-item svg { color: var(--muted); flex-shrink: 0; }
+.harness-suggest-item.active svg { color: var(--accent); }
+.harness-suggest-item code {
+  padding: 1px 6px; border-radius: 5px; background: var(--panel-3);
+  color: var(--accent-dark); font-size: 12px; flex-shrink: 0;
+}
+.harness-suggest-item.active code { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.harness-suggest-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.harness-suggest-text strong { font-size: 12.5px; color: inherit; }
+.harness-suggest-text small { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.harness-suggest-item.active .harness-suggest-text small { color: var(--accent-dark); opacity: 0.85; }
+.harness-suggest-name { font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.harness-suggest-path {
+  font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; margin-left: auto;
+}
+.harness-suggest-item.active .harness-suggest-path { color: var(--accent-dark); opacity: 0.85; }
 
 /* REQ-357：弱化三屏分割线，保留 6px 拖拽热区，视觉仅呈现 1px 极低对比细线 */
 .chat-mode-resizer {
@@ -2293,22 +2429,6 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
   font-size: 11.5px; color: var(--accent-dark);
 }
 .chat-flow-more { width: 100%; justify-content: center; }
-
-/* REQ-360：Flow 卡片原地内联编辑器 */
-.chat-flow-inline-editor { display: flex; flex-direction: column; gap: 7px; margin-top: 2px; }
-.chat-flow-inline-picks { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.chat-flow-inline-picks .segmented button { padding: 3px 7px; font-size: 11px; }
-.chat-flow-inline-field { margin: 0; }
-.chat-flow-inline-field input,
-.chat-flow-inline-field textarea {
-  width: 100%; font-size: 12.5px; padding: 6px 8px; line-height: 1.5;
-  border-radius: 7px; background: var(--field-bg);
-}
-.chat-flow-inline-foot {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
-}
-.chat-flow-inline-date { padding: 3px 6px; font-size: 11.5px; height: 26px; }
-.chat-flow-inline-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 
 /* REQ-360：对话内需求池调整卡片与需求状态胶囊 */
 .chat-pool-actions {

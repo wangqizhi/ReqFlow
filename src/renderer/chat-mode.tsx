@@ -9,14 +9,81 @@ import {
 import { candidateKinds, mergeCandidateReply } from '../core/ai-candidate-review';
 import { scheduledBatch, type Item, type Project } from '../core/domain';
 import { itemExecuting, type AgentSession } from './agent-session';
-import { bridge } from './api';
+import { bridge, type FileEntry } from './api';
 import { useAIChatSession } from './ai-chat-session';
-import { ChatFlowPanel, type InlineItemPatch } from './chat-flow-panel';
+import { ChatFlowPanel } from './chat-flow-panel';
+import { isSSH } from './ssh-directory';
 import {
-  Check, CheckSquare, ChevronDown, Cpu, History, ImageIcon,
+  Check, CheckSquare, ChevronDown, Cpu, FileText, Folder, History, ImageIcon,
   Layers, Plus, RefreshCw, Send, Settings, ShieldAlert, Square, Terminal, Trash, Wand, X
 } from './icons';
 import { renderMarkdown } from './markdown';
+
+export type ChatItemPatch = {
+  title: string;
+  body: string;
+  type: string;
+  priority: string;
+  criteria: string;
+  scheduledDate?: string;
+};
+
+const MENTION_MAX_ITEMS = 30;
+const MENTION_SCAN_LIMIT = 800;
+const MENTION_MAX_DEPTH = 4;
+const IGNORED_DIRS = new Set([
+  '.git', 'node_modules', 'dist', 'release', 'out', 'tmp', 'build',
+  '.next', '.nuxt', '.cache', '.turbo', 'coverage', '__pycache__', 'target', 'vendor',
+]);
+const projectFilesCache = new Map<string, FileEntry[]>();
+
+async function loadProjectFiles(root: string): Promise<FileEntry[]> {
+  const cached = projectFilesCache.get(root);
+  if (cached) return cached;
+  if (!bridge.listDir) return [];
+  const results: FileEntry[] = [];
+  const queue: { rel: string; depth: number }[] = [{ rel: '', depth: 0 }];
+  while (queue.length > 0 && results.length < MENTION_SCAN_LIMIT) {
+    const current = queue.shift()!;
+    const res = await bridge.listDir(root, current.rel).catch(() => ({ ok: false as const, error: '' }));
+    if (!res.ok) continue;
+    for (const entry of res.entries) {
+      if (entry.hidden || entry.name.startsWith('.')) continue;
+      if (entry.dir) {
+        if (IGNORED_DIRS.has(entry.name)) continue;
+        if (current.depth < MENTION_MAX_DEPTH) {
+          queue.push({ rel: entry.rel, depth: current.depth + 1 });
+        }
+      } else {
+        results.push(entry);
+        if (results.length >= MENTION_SCAN_LIMIT) break;
+      }
+    }
+  }
+  projectFilesCache.set(root, results);
+  return results;
+}
+
+function detectAtMention(value: string, caret: number): { query: string; start: number } | null {
+  const before = value.slice(0, caret);
+  const at = before.lastIndexOf('@');
+  if (at < 0) return null;
+  const query = before.slice(at + 1);
+  if (/[\s@]/.test(query)) return null;
+  if (at > 0 && /[A-Za-z0-9]/.test(before[at - 1])) return null;
+  return { query, start: at };
+}
+
+function detectSlashCommand(value: string, caret: number): string | null {
+  const before = value.slice(0, caret);
+  if (!before.startsWith('/')) return null;
+  if (/\s/.test(before)) return null;
+  return before.slice(1).toLowerCase();
+}
+
+const SLASH_COMMANDS = [
+  { name: '/new', title: '新建会话', description: '清空当前草稿并开启新对话，旧会话仍保留在历史中' },
+] as const;
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const TOOL_ACTIONS: Record<string, string> = {
@@ -155,7 +222,7 @@ export interface ChatModeProps {
   busy: boolean;
   onInsertItems(session: string, items: ChatCandidateItem[]): Promise<ChatSubmissionReceipt[]>;
   onQuickAddItem(body: string, title?: string, draft?: Partial<AIDraft>): Promise<ChatSubmissionReceipt | null>;
-  onUpdateItem(id: string, patch: InlineItemPatch): Promise<boolean>;
+  onUpdateItem(id: string, patch: ChatItemPatch): Promise<boolean>;
   onDeleteItem(id: string): Promise<boolean>;
   onOpenSettings(): void;
   onOpenDetail(item: Item): void;
@@ -296,6 +363,14 @@ function ChatModeSession({
   const [showHistory, setShowHistory] = useState(false);
   const [discardConfirm, setDiscardConfirm] = useState(false);
 
+  // REQ-367：@ 项目文件搜索与 /new 斜杠命令补全
+  const [atMention, setAtMention] = useState<{ query: string; start: number; caret: number } | null>(null);
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [suggestDismissed, setSuggestDismissed] = useState(false);
+  const [suggestIndex, setSuggestIndex] = useState(0);
+  const [projectFiles, setProjectFiles] = useState<FileEntry[] | null>(null);
+  const [filesLoading, setFilesLoading] = useState(false);
+
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [pendingInterrupt, setPendingInterrupt] = useState<{ text: string; images: ChatImage[] } | null>(null);
@@ -327,7 +402,8 @@ function ChatModeSession({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const liveReasoningRef = useRef<HTMLDivElement>(null);
-  const popoverRootRef = useRef<HTMLDivElement>(null);
+  const popoverPanelRef = useRef<HTMLDivElement>(null);
+  const suggestMenuRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
   const composingRef = useRef(false);
   const activeRef = useRef(true);
@@ -397,22 +473,142 @@ function ChatModeSession({
     };
   }, []);
 
-  // 点击外部或 Esc 关闭底部浮层
+  // REQ-365：点击选项浮层以外任意页面区域（含输入框与工具栏空白处）或 Esc 立即关闭浮层
   useEffect(() => {
     if (!openPopover) return;
     const onPointer = (e: PointerEvent) => {
-      if (!popoverRootRef.current?.contains(e.target as Node)) setOpenPopover(null);
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (popoverPanelRef.current?.contains(target)) return;
+      const trigger = target.closest<HTMLElement>('[data-popover-trigger]');
+      if (trigger?.dataset.popoverTrigger === openPopover) return;
+      setOpenPopover(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpenPopover(null);
     };
-    document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('pointerdown', onPointer, true);
     document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('pointerdown', onPointer, true);
       document.removeEventListener('keydown', onKey);
     };
   }, [openPopover]);
+
+  // REQ-367：点击外部关闭 @ 文件搜索 / 斜杠命令候选浮层
+  const localRoot = project.dir && !isSSH(project.dir) ? project.dir : '';
+  const atOpen = !!atMention && !suggestDismissed;
+  const slashMatches = useMemo(() => {
+    if (slashQuery === null || suggestDismissed) return [];
+    return SLASH_COMMANDS.filter(cmd => cmd.name.slice(1).startsWith(slashQuery));
+  }, [slashQuery, suggestDismissed]);
+  const slashOpen = slashQuery !== null && !suggestDismissed && slashMatches.length > 0;
+  const suggestOpen = atOpen || slashOpen;
+
+  useEffect(() => {
+    if (!suggestOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (suggestMenuRef.current?.contains(target) || composerRef.current?.contains(target)) return;
+      setSuggestDismissed(true);
+    };
+    document.addEventListener('pointerdown', onPointer, true);
+    return () => document.removeEventListener('pointerdown', onPointer, true);
+  }, [suggestOpen]);
+
+  // 按需扫描并缓存当前本地项目文件列表
+  useEffect(() => {
+    if (!atOpen || !localRoot || projectFiles !== null) return;
+    let alive = true;
+    setFilesLoading(true);
+    void loadProjectFiles(localRoot).then(list => {
+      if (alive) setProjectFiles(list);
+    }).finally(() => {
+      if (alive) setFilesLoading(false);
+    });
+    return () => { alive = false; };
+  }, [atOpen, localRoot, projectFiles]);
+
+  const atMatchedFiles = useMemo(() => {
+    if (!atOpen || !projectFiles) return [];
+    const q = (atMention?.query || '').toLowerCase();
+    if (!q) return projectFiles.slice(0, MENTION_MAX_ITEMS);
+    const byNameStart: FileEntry[] = [];
+    const byNameInc: FileEntry[] = [];
+    const byPathInc: FileEntry[] = [];
+    for (const entry of projectFiles) {
+      const name = entry.name.toLowerCase();
+      const rel = entry.rel.toLowerCase();
+      if (name.startsWith(q)) byNameStart.push(entry);
+      else if (name.includes(q)) byNameInc.push(entry);
+      else if (rel.includes(q)) byPathInc.push(entry);
+    }
+    return [...byNameStart, ...byNameInc, ...byPathInc];
+  }, [atOpen, projectFiles, atMention?.query]);
+
+  const shownFiles = atMatchedFiles.slice(0, MENTION_MAX_ITEMS);
+  const hiddenFilesCount = Math.max(0, atMatchedFiles.length - shownFiles.length);
+
+  useEffect(() => { setSuggestIndex(0); }, [atMention?.query, slashQuery]);
+  useEffect(() => {
+    suggestMenuRef.current?.querySelector('.harness-suggest-item.active')?.scrollIntoView({ block: 'nearest' });
+  }, [suggestIndex]);
+
+  function syncShortcuts(nextValue: string, caret: number) {
+    const nextSlash = detectSlashCommand(nextValue, caret);
+    const nextAt = nextSlash === null ? detectAtMention(nextValue, caret) : null;
+    if (nextSlash !== null) {
+      if (slashQuery !== nextSlash) { setSuggestDismissed(false); setSuggestIndex(0); }
+      setSlashQuery(nextSlash);
+      setAtMention(null);
+      return;
+    }
+    setSlashQuery(null);
+    if (nextAt) {
+      if (atMention?.query !== nextAt.query) { setSuggestDismissed(false); setSuggestIndex(0); }
+      setAtMention({ ...nextAt, caret });
+    } else {
+      setAtMention(null);
+    }
+  }
+
+  function applyFileMention(entry: FileEntry) {
+    const ta = composerRef.current;
+    if (!ta || !atMention) return;
+    const before = input.slice(0, atMention.start);
+    const after = input.slice(atMention.caret);
+    const inserted = `@${entry.rel} `;
+    edit({ input: before + inserted + after });
+    setAtMention(null);
+    setSuggestDismissed(true);
+    requestAnimationFrame(() => {
+      ta.focus();
+      const pos = before.length + inserted.length;
+      ta.setSelectionRange(pos, pos);
+    });
+  }
+
+  async function startNewSession(direct = false) {
+    if (sending) {
+      handleStop();
+    }
+    try {
+      await persist(null);
+      setDiscardConfirm(false);
+      setShowHistory(false);
+      setAtMention(null);
+      setSlashQuery(null);
+      setCheckedMap({});
+      setMdChecked({});
+      setMdReceipts({});
+      setTurnMetrics([]);
+      if (direct) notify('已开启新会话，旧会话可在「历史」中查看');
+      requestAnimationFrame(() => composerRef.current?.focus());
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
 
   // 准备上下文预览（与 ai 讨论需求完全同源）
   useEffect(() => {
@@ -890,12 +1086,18 @@ function ChatModeSession({
 
   function handleSubmit() {
     if (readingImages || !ready) return;
+    if (input.trim().toLowerCase() === '/new' && !images.length) {
+      void startNewSession(true);
+      return;
+    }
     if (sending) {
       if (!hasMessage) return;
       // 中断插话：先取消当前正在进行的请求，并排入本次插话消息
       const id = activeRequestIdRef.current;
       setPendingInterrupt({ text: input, images: [...images] });
       edit({ input: '', images: [] });
+      setAtMention(null);
+      setSlashQuery(null);
       if (id) {
         setStopping(true);
         canceledIdsRef.current.add(id);
@@ -904,6 +1106,8 @@ function ChatModeSession({
       return;
     }
     if (!hasMessage) return;
+    setAtMention(null);
+    setSlashQuery(null);
     void sendPayload(input, images);
   }
 
@@ -1090,66 +1294,6 @@ function ChatModeSession({
   return (
     <div className="chat-mode-grid" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${flowWidth}px` }}>
       <section className="chat-pane" aria-label="AI 需求聊天区">
-        <div className="chat-pane-head">
-          <div className="chat-pane-title">
-            <Wand size={16} />
-            <h2>{project.name}</h2>
-            <span className="chat-mode-tag">需求讨论</span>
-          </div>
-          <div className="chat-pane-actions">
-            {unsubmittedCandidates.length > 0 && !showHistory && (
-              <button
-                type="button"
-                className="btn sm primary"
-                disabled={submittingIds.size > 0}
-                onClick={() => void submitCandidatesToFlow(unsubmittedCandidates)}
-                title="将本轮讨论出的全部未入池需求加入右侧 Flow 需求池"
-              >
-                <Plus size={13} />全部加入需求池 ({unsubmittedCandidates.length})
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn sm"
-              disabled={sending}
-              onClick={() => { setDiscardConfirm(false); setShowHistory(v => !v); }}
-            >
-              <History size={14} />{showHistory ? '返回对话' : '历史'}
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={sending || showHistory || (!messages.length && !allCandidates.length && !input)}
-              onClick={() => setDiscardConfirm(true)}
-            >
-              新建会话
-            </button>
-          </div>
-        </div>
-
-        {discardConfirm && !showHistory && (
-          <div className="chat-discard-bar" role="group" aria-label="确认新建会话">
-            <span>开启新会话将清空当前草稿（历史对话与已入池需求仍会保留）。</span>
-            <div className="chat-discard-actions">
-              <button type="button" className="btn sm" onClick={() => setDiscardConfirm(false)}>取消</button>
-              <button
-                type="button"
-                className="btn sm danger"
-                onClick={() => void persist(null).then(() => {
-                  setDiscardConfirm(false);
-                  setCheckedMap({});
-                  setMdChecked({});
-                  setMdReceipts({});
-                  setTurnMetrics([]);
-                  requestAnimationFrame(() => composerRef.current?.focus());
-                }).catch(e => setError((e as Error).message))}
-              >
-                确认新建
-              </button>
-            </div>
-          </div>
-        )}
-
         {showHistory ? (
           <ChatHistoryDrawer projectId={project.id} onClose={() => setShowHistory(false)} />
         ) : (
@@ -1581,10 +1725,94 @@ function ChatModeSession({
               </div>
             )}
 
-            {/* Harness 风格底部输入框 */}
-            <div className="harness-composer-wrap" ref={popoverRootRef}>
+            {/* Harness 风格底部输入框（与消息区渐变衔接，并融入历史/新建会话及 @ /new 快捷输入） */}
+            <div className="harness-composer-wrap">
+              {discardConfirm && (
+                <div className="chat-discard-bar" role="group" aria-label="确认新建会话">
+                  <span>开启新会话将清空当前草稿（历史对话与已入池需求仍会保留）。</span>
+                  <div className="chat-discard-actions">
+                    <button type="button" className="btn sm" onClick={() => setDiscardConfirm(false)}>取消</button>
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      onClick={() => void startNewSession(false)}
+                    >
+                      确认新建
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {slashOpen && (
+                <div ref={suggestMenuRef} className="harness-popover harness-popover-left harness-suggest-menu" role="listbox" aria-label="斜杠命令">
+                  <div className="harness-popover-head">
+                    <strong>快捷命令</strong>
+                    <span className="muted">Enter 执行 · Esc 关闭</span>
+                  </div>
+                  <div className="harness-suggest-list">
+                    {slashMatches.map((cmd, idx) => (
+                      <button
+                        key={cmd.name}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === suggestIndex}
+                        className={`harness-suggest-item${idx === suggestIndex ? ' active' : ''}`}
+                        onMouseDown={e => { e.preventDefault(); void startNewSession(true); }}
+                        onMouseEnter={() => setSuggestIndex(idx)}
+                      >
+                        <code>{cmd.name}</code>
+                        <div className="harness-suggest-text">
+                          <strong>{cmd.title}</strong>
+                          <small>{cmd.description}</small>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {atOpen && (
+                <div ref={suggestMenuRef} className="harness-popover harness-popover-left harness-suggest-menu" role="listbox" aria-label="搜索项目文件">
+                  <div className="harness-popover-head">
+                    <strong>引用项目文件</strong>
+                    <span className="muted">↑↓ 选择 · Enter 插入 · Esc 关闭</span>
+                  </div>
+                  <div className="harness-suggest-list">
+                    {!localRoot ? (
+                      <p className="settings-hint">当前项目未关联本地目录，无法搜索项目文件。</p>
+                    ) : filesLoading && projectFiles === null ? (
+                      <p className="settings-hint">正在扫描项目文件…</p>
+                    ) : shownFiles.length === 0 ? (
+                      <p className="settings-hint">没有匹配「{atMention?.query}」的文件</p>
+                    ) : (
+                      <>
+                        {shownFiles.map((entry, idx) => (
+                          <button
+                            key={entry.rel}
+                            type="button"
+                            role="option"
+                            aria-selected={idx === suggestIndex}
+                            className={`harness-suggest-item${idx === suggestIndex ? ' active' : ''}`}
+                            title={entry.rel}
+                            onMouseDown={e => { e.preventDefault(); applyFileMention(entry); }}
+                            onMouseEnter={() => setSuggestIndex(idx)}
+                          >
+                            {entry.dir ? <Folder size={13} /> : <FileText size={13} />}
+                            <span className="harness-suggest-name">{entry.name}</span>
+                            <span className="harness-suggest-path">{entry.rel}</span>
+                          </button>
+                        ))}
+                        {hiddenFilesCount > 0 && (
+                          <p className="settings-hint">还有 {hiddenFilesCount} 个文件未显示，继续输入缩小范围</p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {openPopover === 'model' && (
-                <div className="harness-popover harness-popover-left" role="menu" aria-label="选择模型配置">
+                <div ref={popoverPanelRef} className="harness-popover harness-popover-left" role="menu" aria-label="选择模型配置">
                   <div className="harness-popover-head">
                     <strong>选择 AI 模型</strong>
                     <button type="button" className="btn sm plain" onClick={() => { setOpenPopover(null); onOpenSettings(); }}>
@@ -1620,7 +1848,7 @@ function ChatModeSession({
               )}
 
               {openPopover === 'sources' && (
-                <div className="harness-popover harness-popover-left" role="dialog" aria-label="上下文来源设置">
+                <div ref={popoverPanelRef} className="harness-popover harness-popover-left" role="dialog" aria-label="上下文来源设置">
                   <div className="harness-popover-head">
                     <strong>本轮上下文来源</strong>
                     <button
@@ -1656,7 +1884,7 @@ function ChatModeSession({
               )}
 
               {openPopover === 'tokens' && (
-                <div className="harness-popover harness-popover-right" role="dialog" aria-label="Token 与 TPM 详情">
+                <div ref={popoverPanelRef} className="harness-popover harness-popover-right" role="dialog" aria-label="Token 与 TPM 详情">
                   <div className="harness-popover-head">
                     <strong>Token 与速率统计</strong>
                     {usage?.model && <span className="muted">{chatModelLabel(usage.model)}</span>}
@@ -1722,13 +1950,57 @@ function ChatModeSession({
                   rows={2}
                   maxLength={20000}
                   value={input}
-                  placeholder={sending ? '输入新内容，按 Enter 立即中断并插话…' : '描述想法、问题或待梳理的需求…（Enter 发送，Shift+Enter 换行）'}
-                  onChange={e => edit({ input: e.target.value })}
+                  placeholder={sending ? '输入新内容，按 Enter 立即中断并插话…' : '描述想法、@ 引用文件、/new 新建会话…（Enter 发送，Shift+Enter 换行）'}
+                  onChange={e => {
+                    const nextVal = e.target.value;
+                    edit({ input: nextVal });
+                    syncShortcuts(nextVal, e.target.selectionStart ?? nextVal.length);
+                  }}
+                  onClick={e => syncShortcuts(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+                  onKeyUp={e => {
+                    if (['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) return;
+                    syncShortcuts(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+                  }}
                   onCompositionStart={() => { composingRef.current = true; }}
                   onCompositionEnd={() => { composingRef.current = false; }}
                   onBlur={() => { composingRef.current = false; }}
                   onKeyDown={e => {
-                    if (e.key === 'Enter' && !e.shiftKey && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (slashOpen) {
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setSuggestIndex(i => e.key === 'ArrowDown' ? (i + 1) % slashMatches.length : (i - 1 + slashMatches.length) % slashMatches.length);
+                        return;
+                      }
+                      if (e.key === 'Enter' || e.key === 'Tab') {
+                        e.preventDefault();
+                        void startNewSession(true);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setSuggestDismissed(true);
+                        return;
+                      }
+                    }
+                    if (atOpen) {
+                      if (shownFiles.length > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                        e.preventDefault();
+                        setSuggestIndex(i => e.key === 'ArrowDown' ? (i + 1) % shownFiles.length : (i - 1 + shownFiles.length) % shownFiles.length);
+                        return;
+                      }
+                      if (shownFiles.length > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
+                        e.preventDefault();
+                        applyFileMention(shownFiles[suggestIndex] || shownFiles[0]);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setSuggestDismissed(true);
+                        return;
+                      }
+                    }
+                    if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       handleSubmit();
                     }
@@ -1747,6 +2019,7 @@ function ChatModeSession({
                   <div className="harness-bar-left">
                     <button
                       type="button"
+                      data-popover-trigger="model"
                       className={`harness-pill${openPopover === 'model' ? ' on' : ''}`}
                       aria-expanded={openPopover === 'model'}
                       title="切换聊天模型"
@@ -1761,6 +2034,7 @@ function ChatModeSession({
 
                     <button
                       type="button"
+                      data-popover-trigger="sources"
                       className={`harness-pill${openPopover === 'sources' ? ' on' : ''}`}
                       aria-expanded={openPopover === 'sources'}
                       title="配置本轮上下文来源"
@@ -1790,11 +2064,46 @@ function ChatModeSession({
                     >
                       <ImageIcon size={15} />
                     </button>
+
+                    <button
+                      type="button"
+                      className="harness-pill harness-session-btn"
+                      disabled={sending}
+                      title="查看该项目历史对话"
+                      onClick={() => { setOpenPopover(null); setDiscardConfirm(false); setShowHistory(true); }}
+                    >
+                      <History size={13} />
+                      <span>历史</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="harness-pill harness-session-btn"
+                      disabled={sending || (!messages.length && !allCandidates.length && !input)}
+                      title="新建对话（也可在输入框输入 /new）"
+                      onClick={() => { setOpenPopover(null); setDiscardConfirm(v => !v); }}
+                    >
+                      <Plus size={13} />
+                      <span>新建会话</span>
+                    </button>
+
+                    {unsubmittedCandidates.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn sm primary"
+                        disabled={submittingIds.size > 0}
+                        onClick={() => void submitCandidatesToFlow(unsubmittedCandidates)}
+                        title="将本轮讨论出的全部未入池需求加入右侧 Flow 需求池"
+                      >
+                        <Plus size={12} />全部入池 ({unsubmittedCandidates.length})
+                      </button>
+                    )}
                   </div>
 
                   <div className="harness-bar-right">
                     <button
                       type="button"
+                      data-popover-trigger="tokens"
                       className={`harness-metrics${openPopover === 'tokens' ? ' on' : ''}`}
                       aria-expanded={openPopover === 'tokens'}
                       title={`累计输入 ${(usage?.inputTokens ?? 0).toLocaleString()} · 累计输出 ${(usage?.outputTokens ?? 0).toLocaleString()} · TPM ${displayTpm > 0 ? Math.round(displayTpm).toLocaleString() : '—'} · 上下文 ${contextPercent.toFixed(1)}%`}
@@ -1865,7 +2174,6 @@ function ChatModeSession({
         onNewItem={onNewItem}
         onOpenDetail={onOpenDetail}
         onOpenEditModal={onOpenEditModal}
-        onUpdateItem={onUpdateItem}
         onScheduleItems={onScheduleItems}
         onSubmitVerify={onSubmitVerify}
         onRevertItem={onRevertItem}

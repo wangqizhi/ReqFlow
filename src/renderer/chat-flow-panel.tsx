@@ -22,15 +22,6 @@ const STAGE_META: readonly { key: StageKey; title: string; emptyHint: string }[]
   { key: 'archived', title: '归档', emptyHint: '验证通过的需求会归档在这里' },
 ];
 
-export type InlineItemPatch = {
-  title: string;
-  body: string;
-  type: string;
-  priority: string;
-  criteria: string;
-  scheduledDate?: string;
-};
-
 export interface ChatFlowPanelProps {
   project: Project;
   agentSession?: AgentSession;
@@ -40,7 +31,6 @@ export interface ChatFlowPanelProps {
   onNewItem(): void;
   onOpenDetail(item: Item): void;
   onOpenEditModal(item: Item): void;
-  onUpdateItem(id: string, patch: InlineItemPatch): Promise<boolean>;
   onScheduleItems(ids: string[]): Promise<boolean> | void;
   onSubmitVerify(item: Item): void;
   onRevertItem(item: Item): void;
@@ -58,7 +48,7 @@ function archivedDate(item: Item) {
 
 export function ChatFlowPanel({
   project, agentSession, busy, highlightItemId, onClearHighlight,
-  onNewItem, onOpenDetail, onOpenEditModal, onUpdateItem, onScheduleItems,
+  onNewItem, onOpenDetail, onOpenEditModal, onScheduleItems,
   onSubmitVerify, onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived,
   onCopyPrompt, notify
 }: ChatFlowPanelProps) {
@@ -73,20 +63,11 @@ export function ChatFlowPanel({
   const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([]);
   const lastSelectedRef = useRef<string>('');
 
-  // REQ-360：右侧 Flow 卡片原地内联编辑状态（不遮挡聊天区，不丢失聊天上下文）
-  const [editingId, setEditingId] = useState('');
-  const [editDraft, setEditDraft] = useState<InlineItemPatch | null>(null);
-  const [editSaving, setEditSaving] = useState(false);
-  const [editError, setEditError] = useState('');
-
   useEffect(() => {
     setQuery('');
     setArchivedLimit(12);
     setSelectedPoolIds([]);
     lastSelectedRef.current = '';
-    setEditingId('');
-    setEditDraft(null);
-    setEditError('');
   }, [project.id]);
 
   const scheduledIds = useMemo(
@@ -210,53 +191,6 @@ export function ChatFlowPanel({
     }
   }
 
-  function startInlineEdit(item: Item) {
-    if (item.archived || itemExecuting(item, agentSession)) {
-      onOpenDetail(item);
-      return;
-    }
-    setEditingId(item.id);
-    setEditError('');
-    setEditDraft({
-      title: item.title || '',
-      body: item.body || '',
-      type: item.type || 'feature',
-      priority: item.priority || 'P1',
-      criteria: (item.criteria || []).join('\n'),
-      scheduledDate: item.scheduledDate || '',
-    });
-  }
-
-  function cancelInlineEdit() {
-    if (editSaving) return;
-    setEditingId('');
-    setEditDraft(null);
-    setEditError('');
-  }
-
-  async function saveInlineEdit(item: Item) {
-    if (!editDraft || editSaving) return;
-    if (!editDraft.body.trim()) {
-      setEditError('请填写需求说明');
-      return;
-    }
-    setEditSaving(true);
-    setEditError('');
-    try {
-      const ok = await onUpdateItem(item.id, editDraft);
-      if (ok) {
-        setEditingId('');
-        setEditDraft(null);
-      } else {
-        setEditError('保存失败，输入已保留，请重试');
-      }
-    } catch (e) {
-      setEditError((e as Error).message || '保存失败，输入已保留');
-    } finally {
-      setEditSaving(false);
-    }
-  }
-
   return (
     <aside className="chat-flow-panel" aria-label="Flow 流程区域">
       <div className="chat-flow-head">
@@ -377,14 +311,13 @@ export function ChatFlowPanel({
                         const failures = unresolvedFailures(item);
                         const highlighted = highlightItemId === item.id;
                         const isSelected = key === 'pool' && selectedPoolIds.includes(item.id);
-                        const isInlineEditing = editingId === item.id && !!editDraft;
-                        const canInlineEdit = !item.archived && !isExec;
+                        const canEdit = !item.archived && !isExec;
 
                         return (
                           <article
                             key={item.id}
                             data-flow-item-id={item.id}
-                            className={`chat-flow-card${highlighted ? ' highlighted' : ''}${isSelected ? ' selected' : ''}${isInlineEditing ? ' editing' : ''}${key === 'archived' ? ' compact' : ''}`}
+                            className={`chat-flow-card${highlighted ? ' highlighted' : ''}${isSelected ? ' selected' : ''}${key === 'archived' ? ' compact' : ''}`}
                           >
                             <div className="chat-flow-card-top">
                               {key === 'pool' && (
@@ -411,198 +344,105 @@ export function ChatFlowPanel({
                               )}
                             </div>
 
-                            {isInlineEditing && editDraft ? (
-                              <form
-                                className="chat-flow-inline-editor"
-                                onSubmit={e => { e.preventDefault(); void saveInlineEdit(item); }}
-                                onKeyDown={e => {
-                                  if (e.key === 'Escape') { e.preventDefault(); cancelInlineEdit(); }
-                                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void saveInlineEdit(item); }
-                                }}
-                              >
-                                <div className="chat-flow-inline-picks">
-                                  <div className="segmented" role="group" aria-label="类型">
-                                    {(['feature', 'improvement', 'bug'] as const).map(v => (
-                                      <button
-                                        key={v}
-                                        type="button"
-                                        aria-pressed={editDraft.type === v}
-                                        className={editDraft.type === v ? 'on' : ''}
-                                        onClick={() => setEditDraft({ ...editDraft, type: v })}
-                                      >
-                                        {TYPE_LABELS[v]}
-                                      </button>
-                                    ))}
-                                  </div>
-                                  <div className="segmented" role="group" aria-label="优先级">
-                                    {(['P0', 'P1', 'P2'] as const).map(v => (
-                                      <button
-                                        key={v}
-                                        type="button"
-                                        aria-pressed={editDraft.priority === v}
-                                        className={editDraft.priority === v ? 'on' : ''}
-                                        onClick={() => setEditDraft({ ...editDraft, priority: v })}
-                                      >
-                                        {v}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-                                <label className="field chat-flow-inline-field">
-                                  <span className="visually-hidden">标题</span>
-                                  <input
-                                    aria-label="需求标题"
-                                    placeholder="标题（选填）"
-                                    value={editDraft.title}
-                                    onChange={e => setEditDraft({ ...editDraft, title: e.target.value })}
-                                  />
-                                </label>
-                                <label className="field chat-flow-inline-field">
-                                  <span className="visually-hidden">需求说明</span>
-                                  <textarea
-                                    autoFocus
-                                    aria-label="需求说明"
-                                    rows={3}
-                                    placeholder="需求说明"
-                                    value={editDraft.body}
-                                    onChange={e => setEditDraft({ ...editDraft, body: e.target.value })}
-                                  />
-                                </label>
-                                <label className="field chat-flow-inline-field">
-                                  <span className="visually-hidden">验收条件</span>
-                                  <textarea
-                                    aria-label="验收条件"
-                                    rows={2}
-                                    placeholder="验收条件（每行一条，选填）"
-                                    value={editDraft.criteria}
-                                    onChange={e => setEditDraft({ ...editDraft, criteria: e.target.value })}
-                                  />
-                                </label>
-                                <div className="chat-flow-inline-foot">
-                                  <input
-                                    type="date"
-                                    className="gen-date chat-flow-inline-date"
-                                    aria-label="计划日期"
-                                    value={editDraft.scheduledDate || ''}
-                                    onChange={e => setEditDraft({ ...editDraft, scheduledDate: e.target.value })}
-                                  />
-                                  <div className="chat-flow-inline-actions">
-                                    <button type="button" className="btn sm plain" disabled={editSaving} onClick={() => { cancelInlineEdit(); onOpenEditModal(item); }}>
-                                      更多
-                                    </button>
-                                    <button type="button" className="btn sm" disabled={editSaving} onClick={cancelInlineEdit}>
-                                      取消
-                                    </button>
-                                    <button type="submit" className="btn sm primary" disabled={editSaving || busy}>
-                                      {editSaving ? '保存中…' : '保存'}
-                                    </button>
-                                  </div>
-                                </div>
-                                {editError && <p className="chat-flow-failure" role="alert">{editError}</p>}
-                              </form>
-                            ) : (
-                              <>
+                            <button
+                              type="button"
+                              className="chat-flow-card-text"
+                              title={canEdit ? '点击弹出编辑浮层（不丢失当前聊天上下文）' : ((item.title ? item.title + '\n' : '') + (item.body || ''))}
+                              onClick={() => canEdit ? onOpenEditModal(item) : onOpenDetail(item)}
+                            >
+                              {item.title && <strong>{item.title}</strong>}
+                              <span>{item.body || '暂无详细说明'}</span>
+                            </button>
+
+                            {failures.length > 0 && key !== 'archived' && (
+                              <p className="chat-flow-failure">未通过：{failures[0].note}</p>
+                            )}
+
+                            <div className="chat-flow-card-actions">
+                              {key === 'pool' && (
                                 <button
                                   type="button"
-                                  className="chat-flow-card-text"
-                                  title={canInlineEdit ? '点击直接编辑（不离开聊天上下文）' : ((item.title ? item.title + '\n' : '') + (item.body || ''))}
-                                  onClick={() => canInlineEdit ? startInlineEdit(item) : onOpenDetail(item)}
+                                  className="btn sm"
+                                  disabled={busy}
+                                  onClick={() => void onScheduleItems([item.id])}
                                 >
-                                  {item.title && <strong>{item.title}</strong>}
-                                  <span>{item.body || '暂无详细说明'}</span>
+                                  <Play size={12} />排期
                                 </button>
-
-                                {failures.length > 0 && key !== 'archived' && (
-                                  <p className="chat-flow-failure">未通过：{failures[0].note}</p>
-                                )}
-
-                                <div className="chat-flow-card-actions">
-                                  {key === 'pool' && (
-                                    <button
-                                      type="button"
-                                      className="btn sm"
-                                      disabled={busy}
-                                      onClick={() => void onScheduleItems([item.id])}
-                                    >
-                                      <Play size={12} />排期
-                                    </button>
-                                  )}
-                                  {key === 'schedule' && !isExec && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        className="btn sm primary"
-                                        disabled={busy}
-                                        onClick={() => onSubmitVerify(item)}
-                                      >
-                                        提交验证
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="btn sm"
-                                        disabled={busy}
-                                        onClick={() => onRevertItem(item)}
-                                      >
-                                        退回
-                                      </button>
-                                    </>
-                                  )}
-                                  {key === 'schedule' && isExec && (
-                                    <span className="chat-flow-exec-note">
-                                      <RefreshCw size={11} className="terminal-loading-spinner" />
-                                      {activeExec ? 'AI 独占执行中' : '终端执行中'}
-                                    </span>
-                                  )}
-                                  {key === 'verify' && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        className="btn sm primary"
-                                        disabled={busy}
-                                        onClick={() => onVerifyPass(item)}
-                                      >
-                                        <Check size={12} />通过
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="btn sm"
-                                        disabled={busy}
-                                        onClick={() => onVerifyFail(item)}
-                                      >
-                                        未通过
-                                      </button>
-                                    </>
-                                  )}
-                                  {key === 'archived' && (
-                                    <button
-                                      type="button"
-                                      className="btn sm"
-                                      disabled={busy}
-                                      onClick={() => onReopenArchived(item)}
-                                    >
-                                      重新打开
-                                    </button>
-                                  )}
-                                  {canInlineEdit && (
-                                    <button
-                                      type="button"
-                                      className="btn sm plain"
-                                      title="原地编辑此需求"
-                                      onClick={() => startInlineEdit(item)}
-                                    >
-                                      <Pencil size={12} />编辑
-                                    </button>
-                                  )}
+                              )}
+                              {key === 'schedule' && !isExec && (
+                                <>
                                   <button
                                     type="button"
-                                    className="btn sm plain"
-                                    onClick={() => onOpenDetail(item)}
+                                    className="btn sm primary"
+                                    disabled={busy}
+                                    onClick={() => onSubmitVerify(item)}
                                   >
-                                    详情
+                                    提交验证
                                   </button>
-                                </div>
-                              </>
-                            )}
+                                  <button
+                                    type="button"
+                                    className="btn sm"
+                                    disabled={busy}
+                                    onClick={() => onRevertItem(item)}
+                                  >
+                                    退回
+                                  </button>
+                                </>
+                              )}
+                              {key === 'schedule' && isExec && (
+                                <span className="chat-flow-exec-note">
+                                  <RefreshCw size={11} className="terminal-loading-spinner" />
+                                  {activeExec ? 'AI 独占执行中' : '终端执行中'}
+                                </span>
+                              )}
+                              {key === 'verify' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn sm primary"
+                                    disabled={busy}
+                                    onClick={() => onVerifyPass(item)}
+                                  >
+                                    <Check size={12} />通过
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn sm"
+                                    disabled={busy}
+                                    onClick={() => onVerifyFail(item)}
+                                  >
+                                    未通过
+                                  </button>
+                                </>
+                              )}
+                              {key === 'archived' && (
+                                <button
+                                  type="button"
+                                  className="btn sm"
+                                  disabled={busy}
+                                  onClick={() => onReopenArchived(item)}
+                                >
+                                  重新打开
+                                </button>
+                              )}
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="btn sm plain"
+                                  title="弹出浮层编辑此需求"
+                                  onClick={() => onOpenEditModal(item)}
+                                >
+                                  <Pencil size={12} />编辑
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn sm plain"
+                                onClick={() => onOpenDetail(item)}
+                              >
+                                详情
+                              </button>
+                            </div>
                           </article>
                         );
                       })}
