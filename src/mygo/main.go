@@ -244,11 +244,14 @@ func run() (int, error) {
 	})
 	mygo.App.WhenReady(func() {
 		// REQ-144：多屏环境下按鼠标所在屏幕居中启动（省略 X/Y 时 mygo 固定在主屏居中）
-		const windowWidth, windowHeight = 1440, 900
 		area := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint()).WorkArea
+		const minimumWidth, minimumHeight = 760, 560
+		windowWidth := max(minimumWidth, min(1440, area.Width))
+		windowHeight := max(minimumHeight, min(900, area.Height))
 		w := mygo.NewWindow(mygo.WindowOptions{Title: "ReqFlow · 需求流", Width: windowWidth, Height: windowHeight,
 			X: area.X + (area.Width-windowWidth)/2, Y: area.Y + (area.Height-windowHeight)/2,
-			Frameless: true, DisableResize: true, DisableMaximize: true, URL: "/", BackgroundColor: "#f5f4f1", Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled, PreloadScript: desktopPreload}})
+			MinWidth: minimumWidth, MinHeight: minimumHeight,
+			Frameless: true, DisableMaximize: true, URL: "/", BackgroundColor: "#f5f4f1", Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled, PreloadScript: desktopPreload}})
 		if icon, e := fs.ReadFile(assets, "app-icon.png"); e == nil {
 			_ = w.SetIcon(icon)
 		}
@@ -338,9 +341,16 @@ func smokeUI(w *mygo.Window, path string, native *nativeHost) {
 	versionJSON, _ := json.Marshal(appVersion)
 	script := strings.ReplaceAll(uiSmokeScript, "__REQFLOW_VERSION__", string(versionJSON))
 	script = strings.ReplaceAll(script, "__REQFLOW_INTERACTIONS__", fmt.Sprint(os.Getenv("REQFLOW_UI_INTERACTIONS") == "1"))
+	aiOnly := os.Getenv("REQFLOW_UI_AI_ONLY") == "1"
+	script = strings.ReplaceAll(script, "__REQFLOW_AI_ONLY__", fmt.Sprint(aiOnly))
 	result, err := w.Page().EvalContext(ctx, script)
 	if err != nil {
 		result = map[string]any{"ok": false, "error": err.Error()}
+	}
+	if aiOnly {
+		checkAIWorkspaceLayouts(ctx, w, path, result)
+		mygo.App.Quit()
+		return
 	}
 	if os.Getenv("REQFLOW_UI_INTERACTIONS") == "1" {
 		check := map[string]any{"ok": false}
@@ -682,9 +692,35 @@ func smokeUI(w *mygo.Window, path string, native *nativeHost) {
 				_ = os.WriteFile(contentName+".png", png, 0600)
 			}
 		}
+		checkAIWorkspaceLayouts(ctx, w, path, result)
 	}
 	mygo.App.Quit()
 }
+
+func checkAIWorkspaceLayouts(ctx context.Context, w *mygo.Window, path string, result any) {
+	report, ok := result.(map[string]any)
+	if !ok || report["error"] != nil {
+		_ = writeReport(path, result)
+		return
+	}
+	layouts := map[string]any{}
+	for _, size := range [][2]int{{1440, 900}, {1280, 720}, {780, 720}} {
+		w.SetSize(size[0], size[1])
+		w.Focus()
+		time.Sleep(150 * time.Millisecond)
+		layout, err := w.Page().EvalContext(ctx, fmt.Sprintf("window.reqflowCheckAIWorkspaceLayout(%t)", size[0] < 860))
+		if err != nil {
+			layout = map[string]any{"ok": false, "error": err.Error()}
+		}
+		layouts[fmt.Sprintf("%dx%d", size[0], size[1])] = layout
+		if value, ok := layout.(map[string]any); !ok || value["ok"] != true {
+			report["ok"] = false
+		}
+	}
+	report["aiWorkspaceLayouts"] = layouts
+	_ = writeReport(path, report)
+}
+
 func portableExecutable(name string) bool {
 	return strings.HasPrefix(strings.ToLower(filepath.Base(name)), "reqflow-portable-")
 }

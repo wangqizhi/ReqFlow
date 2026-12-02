@@ -56,6 +56,332 @@
   const topBar = document.querySelector('.desktop-app .top');
   checks.topDragStrip = { ok: getComputedStyle(topBar).getPropertyValue('--app-region').trim() === 'drag' && Math.abs(topBar.getBoundingClientRect().width - document.querySelector('.main').getBoundingClientRect().width) < 1 };
 
+  async function checkAIWorkspace() {
+    // Exercise the production chat bridge and workspace with deterministic AI replies.
+    const originalChat = window.reqflow.aiRequirements;
+    const originalApply = window.reqflow.apply;
+    const requests = [];
+    const held = new Map();
+    const markdownReply = '### 对话检查回复 2\n\n- **讨论要点**\n- `候选保留`';
+    const chatDrafts = [
+      { title: '校园蜂箱温度提醒', body: '检测育蜂箱的夜间低温并提醒管理员。', type: 'feature', priority: 'P1', criteria: ['夜间低温时显示提醒'] },
+      { title: '电池回收登记', body: '待确认：启用范围。', type: 'feature', priority: 'P1', criteria: [] },
+      { title: '', body: '待补充的正文', type: 'feature', priority: 'P2', criteria: [] },
+    ];
+    let referenceItem;
+    let submitAttempts = 0;
+    window.reqflow.apply = async (action, ...args) => {
+      if (action.op !== 'aiCandidateSubmit') return originalApply(action, ...args);
+      submitAttempts++;
+      if (submitAttempts === 1) return { ok: false, error: '模拟写入失败' };
+      const result = await originalApply(action, ...args);
+      if (submitAttempts === 2 && result.ok) throw Error('模拟提交结果超时');
+      return result;
+    };
+    window.reqflow.aiRequirements = async (...args) => {
+      requests.push(args);
+      const turn = requests.length;
+      if (turn >= 2) await new Promise(resolve => held.set(turn, resolve));
+      if (turn === 4) return { ok: false, error: '模拟回复失败' };
+      if (turn === 1) {
+        const workspace = await window.reqflow.getWorkspace();
+        const project = workspace.state.projects.find(project => project.id === args[0]);
+        referenceItem = project.items.find(item => item.title?.length >= 7 && item.body.trim().length >= 12);
+        if (referenceItem) Object.assign(chatDrafts[2], { title: referenceItem.title, body: referenceItem.body });
+      }
+      const items = turn === 1 ? chatDrafts : turn === 3 ? args[6].slice().reverse()
+        .map(item => item.title === chatDrafts[1].title ? { ...item, title: 'AI 建议标题', body: 'AI 修改的说明' } : item) : null;
+      return { ok: true, reply: turn === 1 ? '第二条候选应在哪些项目启用？' : turn === 2 ? markdownReply : '对话检查回复 ' + turn, items,
+        reasoning: '模型返回的思考摘要', toolCalls: [{ name: 'edit_requirement_drafts', operations: ['update'] }],
+        model: { provider: 'UI Test', model: 'test-chat' }, sourceCounts: { overview: 2, images: args[4].length },
+        usage: { capacity: 256000, contextTokens: 205000, inputTokens: 100, outputTokens: 20, tps: 10, compressedMessages: turn === 3 ? 2 : 0 } };
+    };
+    try {
+      const openChat = async () => {
+        await click(document.querySelector('[aria-label="选择记录需求方式"]'));
+        await click(button('AI 需求'));
+        const node = document.querySelector('.ai-requirements-dialog');
+        await waitFor(() => !node.querySelector('.ai-chat-compose textarea').readOnly);
+        return node;
+      };
+      let chat = await openChat();
+      const input = () => chat.querySelector('.ai-chat-compose textarea');
+      const rows = () => [...chat.querySelectorAll('.ai-candidate-row')];
+      const field = name => chat.querySelector(`[data-field="${name}"]`);
+      const closeChat = async () => {
+        await click(chat.querySelector('[aria-label="关闭 AI 需求"]'));
+        await waitFor(() => !document.querySelector('.ai-requirements-dialog'));
+      };
+      const type = async (control, text) => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), 'value').set.call(control, text);
+        control.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 60));
+      };
+      const currentHistory = () => chat.querySelector('.ai-workspace-body .ai-chat-history');
+      await waitFor(() => chat.querySelector('.ai-chat-context summary').textContent.includes('类'));
+      const data = new DataTransfer();
+      const image = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMr8AAAAASUVORK5CYII='), c => c.charCodeAt(0));
+      data.items.add(new File([image], '聊天室.png', { type: 'image/png' }));
+      input().dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+      await waitFor(() => !!chat.querySelector('.ai-chat-compose img'));
+      input().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '中文' }));
+      const ime = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true });
+      input().dispatchEvent(ime);
+      checks.aiChatIME = { ok: !ime.defaultPrevented && requests.length === 0 };
+      input().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }));
+      const newline = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+      input().dispatchEvent(newline);
+      const sendKey = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      input().dispatchEvent(sendKey);
+      checks.aiChatSendKeys = { ok: !newline.defaultPrevented && sendKey.defaultPrevented };
+      await waitFor(() => rows().length === 3 && !button('聊天历史').disabled);
+      await click(rows()[1].querySelector('.ai-candidate-title'));
+      const clarificationWithDraft = currentHistory().textContent.includes('第二条候选应在哪些项目启用？') &&
+        field('body').value.includes('待确认：启用范围');
+      await click(rows()[1].querySelector('input'));
+      await click(button('待补充'));
+      const filtered = rows().length === 2;
+      await click(chat.querySelector('.ai-batch summary'));
+      const scope = chat.querySelector('.ai-option-panel p').textContent.includes('2 条');
+      await click(button('取消筛选结果勾选'));
+      await click(chat.querySelector('[aria-label="筛选候选"] button'));
+      const preservedSelection = rows()[0].querySelector('input').checked && !rows()[1].querySelector('input').checked && !rows()[2].querySelector('input').checked;
+      await click(rows()[2].querySelector('input'));
+      checks.aiChatFilterSelection = { ok: filtered && scope && preservedSelection };
+      const plainMessage = '**先讨论图中细节**';
+      await type(input(), plainMessage);
+      await click(button('发送'));
+      await waitFor(() => held.has(2));
+      const canEditWhileSending = !input().readOnly && input().value === '';
+      await type(input(), '第一版暂存');
+      await click(button('暂存下一条'));
+      const revisedMessage = '第二条只对当前项目启用';
+      await type(input(), revisedMessage);
+      const noParallelRequest = requests.length === 2;
+      held.get(2)();
+      await waitFor(() => currentHistory().textContent.includes('对话检查回复 2'));
+      const message = [...currentHistory().querySelectorAll('.ai-discussion.assistant')].at(-1);
+      const previewOK = () => message.querySelector('h3')?.textContent === '对话检查回复 2' && !!message.querySelector('li strong') && !!message.querySelector('li code');
+      const initiallyRendered = previewOK();
+      await click(message.querySelector('button'));
+      const rawOK = message.querySelector('.ai-discussion-source')?.textContent === markdownReply;
+      await click(message.querySelector('button'));
+      const userMessage = [...currentHistory().querySelectorAll('.ai-discussion.user')].find(node => node.textContent === plainMessage);
+      checks.aiChatMarkdown = { ok: initiallyRendered && rawOK && previewOK() && userMessage?.textContent === plainMessage && !userMessage.querySelector('button, strong') };
+      checks.aiChatProcess = { ok: message.querySelector('.ai-chat-trace')?.textContent.includes('模型返回的思考摘要') &&
+        [...message.querySelectorAll('.ai-chat-trace')].some(trace => trace.textContent.includes('edit_requirement_drafts') && trace.textContent.includes('修改候选')) };
+      await waitFor(() => held.has(3));
+      checks.aiChatQueueOrder = { ok: canEditWhileSending && noParallelRequest &&
+        requests[2][2] === revisedMessage && requests[2][3].at(-1).content === markdownReply };
+      await type(field('body'), '手动填写：当前项目启用');
+      held.get(3)();
+      await waitFor(() => currentHistory().textContent.includes('对话检查回复 3') && !button('聊天历史').disabled);
+      const chatRect = chat.querySelector('.ai-chat').getBoundingClientRect();
+      const draftRect = chat.querySelector('.ai-drafts').getBoundingClientRect();
+      const layoutOK = chatRect.right < draftRect.left && chat.querySelector('.ai-candidate-footer').getBoundingClientRect().bottom < innerHeight;
+      const link = currentHistory().querySelector('.ai-discussion.assistant:last-child .ai-chat-change-link');
+      await click(link);
+      const review = chat.querySelector('.ai-review');
+      const synchronized = link.textContent.includes('修改') && review.contains(document.activeElement) &&
+        review.textContent.includes('AI 修改的说明') && review.textContent.includes('手动填写：当前项目启用') && field('body').value === '手动填写：当前项目启用';
+      checks.aiChatClarification = { ok: clarificationWithDraft && synchronized && requests[1][6][1].id === requests[2][6][1].id };
+      await type(input(), '关闭后恢复的输入');
+      await closeChat();
+      chat = await openChat();
+      checks.aiChatDraftRecovery = { ok: input().value === '关闭后恢复的输入' && rows().length === 3 &&
+        !!chat.querySelector('.ai-review') && currentHistory().textContent.includes('对话检查回复 3') };
+      await click(button('采用 AI 版本'));
+      await type(field('title'), '用户最终标题');
+      await click(button('撤回本轮'));
+      checks.aiChatRevert = { ok: field('body').value === '手动填写：当前项目启用' && field('title').value === '用户最终标题' && !chat.querySelector('.ai-review') };
+      const usage = chat.querySelector('.ai-chat-context [aria-label="会话 Token 用量"]');
+      await click(usage.parentElement.querySelector('summary'));
+      checks.aiChatUsageRecovery = { ok: usage.parentElement.open && usage.textContent.includes('容量接近上限') &&
+        usage.textContent.includes('输入 300 · 输出 60') && usage.textContent.includes('10.0 TPS') &&
+        usage.textContent.includes('test-chat') && usage.textContent.includes('已压缩 2 条历史消息') };
+      await click(button('聊天历史'));
+      await waitFor(() => !!chat.querySelector('.ai-chat-history-entry'));
+      await click(chat.querySelector('.ai-chat-history-entry'));
+      await waitFor(() => chat.querySelector('[aria-label="历史消息"]').textContent.includes('对话检查回复 3'));
+      checks.aiChatLocalHistory = { ok: chat.querySelectorAll('[aria-label="历史消息"] time').length === 6 && input().closest('[inert]') !== null };
+      await click(button('返回会话'));
+      await click(chat.querySelector('.ai-chat-context summary'));
+      const imageToggle = () => [...chat.querySelectorAll('.ai-chat-source-row input')].at(-1);
+      await click(imageToggle());
+      await waitFor(() => !imageToggle().checked && !imageToggle().disabled && !button('发送').disabled);
+      const preferences = await window.reqflow.getAIChatState(requests[0][0]);
+      checks.aiChatSourceSettings = { ok: preferences.sources.images === false && !!requests[0][7] && chat.textContent.includes('来源 · 项目说明') };
+      await click(chat.querySelector('.ai-chat-context summary'));
+      await click(button('发送'));
+      await waitFor(() => held.has(4));
+      await type(input(), '失败后保留');
+      await click(button('暂存下一条'));
+      held.get(4)();
+      await waitFor(() => currentHistory().textContent.includes('此消息未收到回复') && !button('聊天历史').disabled);
+      checks.aiChatQueueFailure = { ok: requests.length === 4 && input().value === '失败后保留' && chat.textContent.includes('模拟回复失败') };
+      await click(button('发送'));
+      await waitFor(() => held.has(5));
+      await type(input(), '关闭时保留暂存');
+      await click(button('暂存下一条'));
+      await closeChat();
+      held.get(5)();
+      chat = await openChat();
+      checks.aiChatQueueClose = { ok: requests.length === 5 && input().value === '关闭时保留暂存' && chat.textContent.includes('已恢复暂存消息') };
+      // Missing body links focus the exact editor field and preserve all selections.
+      await click(rows()[0].querySelector('.ai-candidate-title'));
+      await type(field('body'), '');
+      await click(button('预览入池 · 2 条'));
+      const invalidPreview = button('确认提交 · 2 条').disabled && !!button('填写正文');
+      await click(button('填写正文'));
+      const fieldFocused = document.activeElement === field('body');
+      await type(field('body'), chatDrafts[0].body);
+      await click(button('预览入池 · 2 条'));
+      checks.aiChatMissingBody = { ok: invalidPreview && fieldFocused };
+      const similarCard = [...chat.querySelectorAll('.ai-preview-card')].find(card => card.textContent.includes(referenceItem?.number || '___'));
+      const similarButton = similarCard?.querySelector('.ai-match button');
+      if (similarButton) {
+        await click(similarButton);
+        const originalVisible = chat.querySelector('.ai-original h5').textContent.includes(referenceItem.number);
+        await click(button('返回入池预览'));
+        checks.aiChatSimilarity = { ok: originalVisible && button('确认提交 · 2 条').disabled && similarCard.textContent.includes('标题相同') };
+      } else checks.aiChatSimilarity = { ok: false, error: 'missing project match' };
+      for (const checkbox of chat.querySelectorAll('.ai-similar input')) await click(checkbox);
+      const beforeSave = await window.reqflow.getWorkspace();
+      const totalBeforeSave = beforeSave.state.projects.find(project => project.id === requests[0][0]).items.length;
+      await click(button('确认提交 · 2 条'));
+      await waitFor(() => chat.querySelector('.ai-workspace-alerts')?.textContent.includes('提交失败'));
+      const retainedAfterFailure = rows().length === 3 && chat.querySelectorAll('.ai-preview-card').length === 2;
+      await click(button('确认提交 · 2 条'));
+      await waitFor(() => submitAttempts === 2 && !button('确认提交 · 2 条')?.disabled && chat.querySelector('.ai-workspace-alerts')?.textContent.includes('提交失败'));
+      await click(button('确认提交 · 2 条'));
+      await waitFor(() => chat.querySelectorAll('.ai-candidate-receipts button').length === 2 && !chat.querySelector('.ai-candidate-receipts button').disabled);
+      const afterSubmit = (await window.reqflow.getAIChatState(requests[0][0])).draft;
+      checks.aiChatPartialSubmit = { ok: retainedAfterFailure && (submitAttempts === 3 || submitAttempts === 4) && afterSubmit.queued && afterSubmit.input === '关闭时保留暂存' &&
+        afterSubmit.drafts.length === 1 && afterSubmit.drafts[0].item.title === '用户最终标题' && afterSubmit.messages.length >= 6,
+      retainedAfterFailure, submitAttempts, queued: afterSubmit.queued, candidates: afterSubmit.drafts.length, messages: afterSubmit.messages.length };
+      const saved = await window.reqflow.getWorkspace();
+      const project = saved.state.projects.find(project => project.id === requests[0][0]);
+      const receipt = chat.querySelector('.ai-candidate-receipts button');
+      const number = receipt.textContent;
+      await click(receipt);
+      await waitFor(() => !document.querySelector('.ai-requirements-dialog'));
+      checks.aiChatLocate = { ok: document.activeElement?.classList.contains('req-card') && document.activeElement?.querySelector('code')?.textContent === number };
+      const search = document.querySelector('[aria-label="搜索需求"]');
+      await type(search, '');
+      chat = await openChat();
+      checks.aiRequirementChat = { ok: layoutOK && synchronized && rows().length === 1 && input().value === '关闭时保留暂存' &&
+        requests[0][1] === 'chat' && requests[0][4][0].startsWith('data:image/png;base64,') && requests[0][5] === 'current' &&
+        requests[1][4][0] === requests[0][4][0] && requests[1][5] === 'previous' && project.items.length === totalBeforeSave + 2 &&
+        project.items.some(item => item.title === chatDrafts[0].title && item.status === 'ready') &&
+        !project.items.some(item => item.title === '用户最终标题') };
+      await click(chat.querySelector('[aria-label^="删除候选"]'));
+      await click(button('确认删除'));
+      await waitFor(() => rows().length === 0);
+      checks.aiChatCandidateDeletion = { ok: currentHistory().textContent.includes('对话检查回复 3') };
+      await closeChat();
+      window.reqflowCheckAIWorkspaceLayout = async narrow => {
+        await click([...document.querySelectorAll('.navtab')].find(node => node.textContent.startsWith('需求池')));
+        const project = requests[0][0];
+        const existing = (await window.reqflow.getAIChatState(project)).draft;
+        const long = '导出报表时保留选中的日期范围。'.repeat(120);
+        const candidates = Array.from({ length: 18 }, (_, index) => ({ selected: index === 1, item: {
+          id: `layout-${index}`, title: `历史草稿 ${index + 1}`, body: long, type: 'feature', priority: 'P1', criteria: [long],
+        } }));
+        const saved = await window.reqflow.saveAIChatDraft(project, {
+          id: 'legacy-layout', input: '保留发送前的输入', images: [],
+          messages: [{ role: 'assistant', content: Array(24).fill(long).join('\n\n') }], drafts: candidates,
+        });
+        if (!saved.ok) throw Error(saved.error);
+        try {
+          chat = await openChat();
+          await waitFor(() => rows().length === 18 && !chat.querySelector('.ai-send').disabled);
+          const chatSection = input().closest('section');
+          const candidateSection = chat.querySelector('.ai-candidate-pane');
+          const list = candidateSection.querySelector('.ai-draft-list');
+          const details = () => candidateSection.querySelector('.ai-candidate-detail');
+          const detailButton = candidateSection.querySelector('.ai-candidate-footer button');
+          const bottom = node => node.getBoundingClientRect().bottom;
+          const accessible = node => bottom(node) <= innerHeight && node.getBoundingClientRect().top >= 0 && node.getBoundingClientRect().height > 0;
+          const reachableInput = accessible(input()) && accessible(chat.querySelector('.ai-send'));
+          if (narrow) await click(chat.querySelector('.ai-workspace-tabs button:last-child'));
+          const reachableCandidate = accessible(detailButton) && list.clientHeight > 0 && list.scrollHeight > list.clientHeight;
+          let retained = true;
+          if (narrow) {
+            await click(rows()[1].querySelector('.ai-candidate-title'));
+            await type(field('body'), long + '编辑后的草稿正文');
+            list.scrollTop = 120;
+            details().scrollTop = 90;
+            const listTop = list.scrollTop;
+            const detailTop = details().scrollTop;
+            await click(chat.querySelector('.ai-workspace-tabs button:first-child'));
+            currentHistory().scrollTop = 100;
+            const chatTop = currentHistory().scrollTop;
+            await click(chat.querySelector('.ai-workspace-tabs button:last-child'));
+            retained = retained && listTop > 0 && detailTop > 0 && list.scrollTop === listTop && details().scrollTop === detailTop &&
+              field('body').value.endsWith('编辑后的草稿正文') && rows()[1].dataset.active === 'true';
+            await click(chat.querySelector('.ai-workspace-tabs button:first-child'));
+            retained = retained && chatTop > 0 && currentHistory().scrollTop === chatTop && input().value === '保留发送前的输入' && candidateSection.inert;
+          }
+          const contrast = (left, right) => {
+            const light = color => color.match(/[\d.]+/g).slice(0, 3).map(v => Number(v) / 255)
+              .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+              .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+            const levels = [light(left), light(right)].sort((a, b) => b - a);
+            return (levels[0] + 0.05) / (levels[1] + 0.05);
+          };
+          const root = document.documentElement;
+          const originalTheme = root.dataset.theme;
+          const themes = [];
+          try {
+            for (const theme of ['classic', 'cream', 'dark']) {
+              root.dataset.theme = theme;
+              input().focus();
+              await new Promise(resolve => setTimeout(resolve, 150));
+              const inputStyle = getComputedStyle(input());
+              const send = chat.querySelector('.ai-send');
+              const sendStyle = getComputedStyle(send);
+              const outline = inputStyle.outlineStyle !== 'none';
+              const focused = document.activeElement === input();
+              const documentFocused = document.hasFocus();
+              const textContrast = contrast(inputStyle.color, inputStyle.backgroundColor);
+              const buttonContrast = contrast(sendStyle.color, sendStyle.backgroundColor);
+              const last = narrow ? send : detailButton;
+              last.focus();
+              last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+              const wrapped = document.activeElement === chat.querySelector('.dialog-head button');
+              themes.push({ theme, outline, focused, documentFocused, textContrast, buttonContrast, wrapped });
+            }
+          } finally {
+            if (originalTheme) root.dataset.theme = originalTheme;
+            else delete root.dataset.theme;
+          }
+          const layout = narrow ? chatSection.getBoundingClientRect().left === candidateSection.getBoundingClientRect().left
+            : chatSection.getBoundingClientRect().right < candidateSection.getBoundingClientRect().left;
+          return { ok: layout && reachableInput && reachableCandidate && retained &&
+            currentHistory().scrollHeight > currentHistory().clientHeight &&
+            themes.every(theme => theme.outline && theme.textContrast >= 4.5 && theme.buttonContrast >= 4.5 && theme.wrapped),
+          width: innerWidth, height: innerHeight, layout, reachableInput, reachableCandidate, retained, themes };
+        } finally {
+          if (document.querySelector('.ai-requirements-dialog')) await closeChat();
+          await window.reqflow.saveAIChatDraft(project, existing || null);
+        }
+      };
+    } finally {
+      window.reqflow.aiRequirements = originalChat;
+      window.reqflow.apply = originalApply;
+    }
+  }
+
+  if (__REQFLOW_AI_ONLY__) {
+    if (completionProject) {
+      const project = Array.from(document.querySelectorAll('.side-project')).find(row => row.dataset.projectId === completionProject.id);
+      if (project) await click(project);
+    }
+    await click(Array.from(document.querySelectorAll('.navtab')).find(node => node.textContent.startsWith('需求池')));
+    await checkAIWorkspace();
+    return { ok: Object.values(checks).every(check => check.ok), checks, title: document.title };
+  }
+
   if (__REQFLOW_INTERACTIONS__) {
     const showClose = () => window.dispatchEvent(new CustomEvent('reqflow-close-request', { detail: { tasks: 3 } }));
     showClose();
@@ -1037,150 +1363,7 @@
     await waitFor(() => !document.querySelector('.requirement-dialog [aria-label="关闭"]')?.disabled);
     document.querySelector('.requirement-dialog').closest('.overlay').click();
     await waitFor(() => !document.querySelector('.requirement-dialog'));
-    // REQ-305: images and draft selection survive a discussion turn, and only checked drafts are saved.
-    const originalChat = window.reqflow.aiRequirements;
-    const requests = [];
-    const held = new Map();
-    const markdownReply = '### 对话检查回复 2\n\n- **讨论要点**\n- `候选保留`';
-    const chatDrafts = ['AI 对话检查·已勾选', 'AI 对话检查·已取消'].map(title => ({ title, body: title + '的正文', type: 'feature', priority: 'P1', criteria: [] }));
-    chatDrafts[1].body += '。待确认：启用范围。';
-    window.reqflow.aiRequirements = async (...args) => {
-      requests.push(args);
-      const turn = requests.length;
-      if (turn >= 2) await new Promise(resolve => held.set(turn, resolve));
-      if (turn === 4) return { ok: false, error: '模拟回复失败' };
-      const items = turn === 1 ? chatDrafts : turn === 2 ? null : args[6].slice().reverse()
-        .map((item, index) => index === 0 ? { ...item, body: '按对话修改的说明' } : item);
-      return { ok: true, reply: turn === 1 ? '第二条候选应在哪些项目启用？' : turn === 2 ? markdownReply : '对话检查回复 ' + turn, items,
-        reasoning: '模型返回的思考摘要', toolCalls: [{ name: 'edit_requirement_drafts', operations: ['update'] }],
-        sourceCounts: { overview: 2, images: args[4].length },
-        usage: { capacity: 256000, contextTokens: 205000, inputTokens: 100, outputTokens: 20, tps: 10, compressedMessages: turn === 3 ? 2 : 0 } };
-    };
-    try {
-      await click(document.querySelector('[aria-label="选择记录需求方式"]'));
-      await click(button('AI 需求'));
-      let chat = document.querySelector('.ai-requirements-dialog');
-      let input = chat.querySelector('.ai-chat-compose textarea');
-      await waitFor(() => !input.readOnly && chat.querySelector('.ai-chat-context summary').textContent.includes('类'));
-      const setMessage = async text => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, text);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        await new Promise(resolve => setTimeout(resolve, 60));
-      };
-      const data = new DataTransfer();
-      const image = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMr8AAAAASUVORK5CYII='), c => c.charCodeAt(0));
-      data.items.add(new File([image], '聊天室.png', { type: 'image/png' }));
-      input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
-      await waitFor(() => !!chat.querySelector('.ai-chat-compose img'));
-      await click(button('发送'));
-      await waitFor(() => chat.querySelectorAll('.ai-draft').length === 2);
-      const clarificationWithDraft = chat.textContent.includes('第二条候选应在哪些项目启用？') &&
-        chat.querySelectorAll('.ai-draft textarea')[2].value.includes('待确认：启用范围');
-      await click(chat.querySelectorAll('.ai-draft input[type="checkbox"]')[1]);
-      const plainMessage = '**先讨论图中细节**';
-      await setMessage(plainMessage);
-      await click(button('发送'));
-      await waitFor(() => held.has(2));
-      const canEditWhileSending = !input.readOnly && input.value === '';
-      await setMessage('第一版暂存');
-      await click(button('暂存下一条'));
-      const revisedMessage = '第二条只对当前项目启用，请同时调整候选顺序';
-      await setMessage(revisedMessage);
-      const noParallelRequest = requests.length === 2;
-      held.get(2)();
-      await waitFor(() => chat.textContent.includes('对话检查回复 2'));
-      const message = [...chat.querySelectorAll('.ai-discussion.assistant')].at(-1);
-      const previewOK = () => message.querySelector('h3')?.textContent === '对话检查回复 2' && !!message.querySelector('li strong') && !!message.querySelector('li code');
-      const initiallyRendered = previewOK();
-      await click(message.querySelector('button'));
-      const rawOK = message.querySelector('.ai-discussion-source')?.textContent === markdownReply;
-      await click(message.querySelector('button'));
-      const userMessage = [...chat.querySelectorAll('.ai-discussion.user')].find(node => node.textContent === plainMessage);
-      const plainOK = userMessage?.textContent === plainMessage && !userMessage.querySelector('button, strong');
-      checks.aiChatMarkdown = { ok: initiallyRendered && rawOK && previewOK() && plainOK };
-      checks.aiChatProcess = { ok: message.querySelector('.ai-chat-trace')?.textContent.includes('模型返回的思考摘要') &&
-        [...message.querySelectorAll('.ai-chat-trace')].some(trace => trace.textContent.includes('edit_requirement_drafts') && trace.textContent.includes('修改候选')) };
-      const afterDiscussion = chat.querySelectorAll('.ai-draft input[type="checkbox"]');
-      const preserved = afterDiscussion[0].checked && !afterDiscussion[1].checked;
-      await waitFor(() => held.has(3));
-      checks.aiChatQueueOrder = { ok: canEditWhileSending && noParallelRequest &&
-        requests[2][2] === revisedMessage && requests[2][3].at(-1).content === markdownReply };
-      held.get(3)();
-      await waitFor(() => chat.textContent.includes('对话检查回复 3'));
-      const afterRevision = chat.querySelectorAll('.ai-draft input[type="checkbox"]');
-      const chatRect = chat.querySelector('.ai-chat').getBoundingClientRect();
-      const draftRect = chat.querySelector('.ai-drafts').getBoundingClientRect();
-      const layoutOK = chatRect.right < draftRect.left && chat.querySelector('.dialog-foot').getBoundingClientRect().bottom < innerHeight;
-      const selectionOK = !afterRevision[0].checked && afterRevision[1].checked;
-      const change = chat.querySelector('.ai-discussion.assistant:last-child .ai-chat-changes');
-      const synchronized = change?.querySelector('summary')?.textContent.includes('修改') &&
-        change.textContent.includes('按对话修改的说明') &&
-        chat.querySelector('.ai-draft textarea').value === '按对话修改的说明';
-      checks.aiChatClarification = { ok: clarificationWithDraft && synchronized && requests[1][6][1].id === requests[2][6][1].id };
-      await setMessage('关闭后恢复的输入');
-      await click(button('关闭'));
-      await waitFor(() => !document.querySelector('.ai-requirements-dialog'));
-      await click(document.querySelector('[aria-label="选择记录需求方式"]'));
-      await click(button('AI 需求'));
-      chat = document.querySelector('.ai-requirements-dialog');
-      input = chat.querySelector('.ai-chat-compose textarea');
-      await waitFor(() => !input.readOnly);
-      checks.aiChatDraftRecovery = { ok: input.value === '关闭后恢复的输入' && chat.querySelectorAll('.ai-draft').length === 2 && chat.textContent.includes('对话检查回复 3') };
-      checks.aiChatUsageRecovery = { ok: chat.querySelector('.ai-chat-usage').textContent.includes('容量接近上限') &&
-        chat.querySelector('.ai-chat-usage').textContent.includes('输入 300 · 输出 60') &&
-        chat.querySelector('.ai-chat-usage').textContent.includes('10.0 TPS') && chat.textContent.includes('已压缩 2 条历史消息') };
-      await click(button('聊天历史'));
-      await waitFor(() => !!chat.querySelector('.ai-chat-history-entry'));
-      await click(chat.querySelector('.ai-chat-history-entry'));
-      await waitFor(() => chat.querySelector('[aria-label="历史消息"]').textContent.includes('对话检查回复 3'));
-      checks.aiChatLocalHistory = { ok: chat.querySelectorAll('[aria-label="历史消息"] time').length === 6 && !chat.querySelector('.ai-chat-compose') };
-      await click(button('返回当前会话'));
-      input = chat.querySelector('.ai-chat-compose textarea');
-      await click(chat.querySelector('.ai-chat-context summary'));
-      const imageToggle = () => [...chat.querySelectorAll('.ai-chat-source-row input')].at(-1);
-      await click(imageToggle());
-      await waitFor(() => !imageToggle().checked && !imageToggle().disabled && !button('发送').disabled);
-      const preferences = await window.reqflow.getAIChatState(requests[0][0]);
-      checks.aiChatSourceSettings = { ok: preferences.sources.images === false && !!requests[0][7] && chat.textContent.includes('来源 · 项目说明') };
-      await click(chat.querySelector('.ai-chat-context summary'));
-      await click(button('发送'));
-      await waitFor(() => held.has(4));
-      await setMessage('失败后保留');
-      await click(button('暂存下一条'));
-      held.get(4)();
-      await waitFor(() => chat.textContent.includes('暂存消息已保留'));
-      checks.aiChatQueueFailure = { ok: requests.length === 4 && input.value === '失败后保留' && chat.textContent.includes('模拟回复失败') };
-      await click(button('发送'));
-      await waitFor(() => held.has(5));
-      await setMessage('关闭时保留暂存');
-      await click(button('暂存下一条'));
-      await click(button('保留草稿并关闭'));
-      await waitFor(() => !document.querySelector('.ai-requirements-dialog'));
-      held.get(5)();
-      await click(document.querySelector('[aria-label="选择记录需求方式"]'));
-      await click(button('AI 需求'));
-      chat = document.querySelector('.ai-requirements-dialog');
-      input = chat.querySelector('.ai-chat-compose textarea');
-      await waitFor(() => !input.readOnly);
-      checks.aiChatQueueClose = { ok: requests.length === 5 && input.value === '关闭时保留暂存' && chat.textContent.includes('暂存消息已保留') };
-      await click(chat.querySelector('.ai-draft [aria-label^="删除候选"]'));
-      await click(button('确认删除'));
-      await waitFor(() => chat.querySelectorAll('.ai-draft').length === 1);
-      checks.aiChatCandidateDeletion = { ok: chat.textContent.includes('对话检查回复 3') && chat.querySelector('.ai-draft input[type="checkbox"]').checked };
-      await click(button('提交到需求池 · 1 条'));
-      await waitFor(() => !document.querySelector('.ai-requirements-dialog'));
-      const afterSubmit = (await window.reqflow.getAIChatState(requests[0][0])).draft;
-      checks.aiChatSubmitClearsDraft = { ok: afterSubmit?.queued && afterSubmit.input === '关闭时保留暂存' && !afterSubmit.drafts.length && !afterSubmit.messages.length };
-      const saved = await window.reqflow.getWorkspace();
-      const project = saved.state.projects.find(project => project.id === requests[0][0]);
-      checks.aiRequirementChat = { ok: layoutOK && preserved && selectionOK && synchronized &&
-        requests[0][1] === 'chat' && requests[0][4][0].startsWith('data:image/png;base64,') && requests[0][5] === 'current' &&
-        requests[1][4][0] === requests[0][4][0] && requests[1][5] === 'previous' &&
-        project.items.some(item => item.title === chatDrafts[0].title && item.status === 'ready') &&
-        !project.items.some(item => item.title === chatDrafts[1].title) };
-    } finally {
-      window.reqflow.aiRequirements = originalChat;
-    }
+    await checkAIWorkspace();
     // REQ-151：编辑设置浮层按功能分 tab；REQ-150：引导词输入 @ 补全文件与目录
     const linkedDir = document.querySelector('.guide-settings-summary .linked-dir');
     await click(button('编辑设置'));

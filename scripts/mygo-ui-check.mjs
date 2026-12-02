@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+const aiOnly = process.env.REQFLOW_UI_AI_ONLY === '1';
 const portable = path.join(root, 'release/win-unpacked');
 const installed = process.argv[2] || 'E:\\Program Files\\reqflow-data\\AppData\\Roaming\\ReqFlow';
 const temporary = await mkdtemp(path.join(tmpdir(), 'reqflow-mygo-ui-'));
@@ -115,36 +116,38 @@ try {
   assert.ok((await stat(path.join(temporary, 'webview', 'ReqFlow', 'WebView2'))).isDirectory(), 'Native WebView2 must use the isolated test profile');
   const report = JSON.parse(await readFile(reportPath, 'utf8'));
   await mkdir(path.join(root, 'tmp'), { recursive: true });
-  await writeFile(path.join(root, 'tmp/mygo-ui-report.json'), JSON.stringify(report, null, 2));
-  await copyFile(reportPath + '.png', path.join(root, 'tmp/mygo-ui-check.png'));
-  await copyFile(reportPath + '.compact.png', path.join(root, 'tmp/mygo-ui-compact.png'));
-  const compact = JSON.parse(await readFile(reportPath + '.compact.json', 'utf8'));
-  assert.equal(compact.ok, true, JSON.stringify(compact));
-  const schedule = JSON.parse(await readFile(reportPath + '.schedule.json', 'utf8'));
-  assert.equal(schedule.ok, true, JSON.stringify(schedule));
-  await copyFile(reportPath + '.schedule.png', path.join(root, 'tmp/mygo-schedule-compact.png'));
-  for (const height of [900, 720]) for (const phase of ['pool', 'schedule']) {
-    const suffix = `.card-${phase}-${height}`;
-    const layout = JSON.parse(await readFile(reportPath + suffix + '.json', 'utf8'));
-    await writeFile(path.join(root, `tmp/mygo${suffix}.json`), JSON.stringify(layout, null, 2));
-    await copyFile(reportPath + suffix + '.png', path.join(root, `tmp/mygo${suffix}.png`));
-    assert.equal(layout.ok, true, JSON.stringify(layout));
+  await writeFile(path.join(root, aiOnly ? 'tmp/mygo-ai-workspace-report.json' : 'tmp/mygo-ui-report.json'), JSON.stringify(report, null, 2));
+  if (!aiOnly) {
+    await copyFile(reportPath + '.png', path.join(root, 'tmp/mygo-ui-check.png'));
+    await copyFile(reportPath + '.compact.png', path.join(root, 'tmp/mygo-ui-compact.png'));
+    const compact = JSON.parse(await readFile(reportPath + '.compact.json', 'utf8'));
+    assert.equal(compact.ok, true, JSON.stringify(compact));
+    const schedule = JSON.parse(await readFile(reportPath + '.schedule.json', 'utf8'));
+    assert.equal(schedule.ok, true, JSON.stringify(schedule));
+    await copyFile(reportPath + '.schedule.png', path.join(root, 'tmp/mygo-schedule-compact.png'));
+    for (const height of [900, 720]) for (const phase of ['pool', 'schedule']) {
+      const suffix = `.card-${phase}-${height}`;
+      const layout = JSON.parse(await readFile(reportPath + suffix + '.json', 'utf8'));
+      await writeFile(path.join(root, `tmp/mygo${suffix}.json`), JSON.stringify(layout, null, 2));
+      await copyFile(reportPath + suffix + '.png', path.join(root, `tmp/mygo${suffix}.png`));
+      assert.equal(layout.ok, true, JSON.stringify(layout));
+    }
+    for (const height of [900, 720]) for (const surface of ['terminal', 'sidebar', 'stats', 'milestones', 'directory', 'content', 'projects', 'guide', 'ssh', 'project-import', 'settings-api', 'settings-cli', 'settings-data', 'settings-memory', 'mods-protocol', 'mods-agents', 'mods-lab']) {
+      const suffix = `.${surface}-${height}`;
+      const layout = JSON.parse(await readFile(reportPath + suffix + '.json', 'utf8'));
+      assert.equal(layout.ok, true, JSON.stringify(layout));
+      await copyFile(reportPath + suffix + '.png', path.join(root, `tmp/mygo-${surface}-${height}.png`));
+    }
+    for (const height of [900, 720]) {
+      const detached = JSON.parse(await readFile(`${reportPath}.detached-${height}.json`, 'utf8'));
+      assert.equal(detached.ok, true, JSON.stringify(detached));
+      // Native maximize must keep the terminal veil covered and reveal content only after the final paint.
+      assert.equal(detached.maximize?.ok, true, JSON.stringify(detached.maximize));
+      await writeFile(path.join(root, `tmp/mygo-terminal-detached-${height}.json`), JSON.stringify(detached, null, 2));
+      await copyFile(`${reportPath}.detached-${height}.png`, path.join(root, `tmp/mygo-terminal-detached-${height}.png`));
+    }
+    if (env.REQFLOW_UI_NOTIFICATION === '1') assert.equal(report.notification?.ok, true, JSON.stringify(report.notification));
   }
-  for (const height of [900, 720]) for (const surface of ['terminal', 'sidebar', 'stats', 'milestones', 'directory', 'content', 'projects', 'guide', 'ssh', 'project-import', 'settings-api', 'settings-cli', 'settings-data', 'settings-memory', 'mods-protocol', 'mods-agents', 'mods-lab']) {
-    const suffix = `.${surface}-${height}`;
-    const layout = JSON.parse(await readFile(reportPath + suffix + '.json', 'utf8'));
-    assert.equal(layout.ok, true, JSON.stringify(layout));
-    await copyFile(reportPath + suffix + '.png', path.join(root, `tmp/mygo-${surface}-${height}.png`));
-  }
-  for (const height of [900, 720]) {
-    const detached = JSON.parse(await readFile(`${reportPath}.detached-${height}.json`, 'utf8'));
-    assert.equal(detached.ok, true, JSON.stringify(detached));
-    // Native maximize must keep the terminal veil covered and reveal content only after the final paint.
-    assert.equal(detached.maximize?.ok, true, JSON.stringify(detached.maximize));
-    await writeFile(path.join(root, `tmp/mygo-terminal-detached-${height}.json`), JSON.stringify(detached, null, 2));
-    await copyFile(`${reportPath}.detached-${height}.png`, path.join(root, `tmp/mygo-terminal-detached-${height}.png`));
-  }
-  if (env.REQFLOW_UI_NOTIFICATION === '1') assert.equal(report.notification?.ok, true, JSON.stringify(report.notification));
   assert.equal(report.ok, true, JSON.stringify(report));
   assert.match(report.title, /ReqFlow/);
   assert.equal(report.checks['app:info'].backend, 'go');

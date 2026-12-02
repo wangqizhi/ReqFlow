@@ -692,7 +692,7 @@ func projectContentToken(p map[string]any) string {
 	return coreHash(coreCanonicalJSON(m))
 }
 func MutationProjectIDs(a map[string]any) []string {
-	if !coreIn(coreString(a["op"]), "deleteProject", "projectFolder", "projectDescription", "projectRemote", "projectDir", "projectSync", "guidance", "projectRuntime", "verifySource", "publishScript", "baselineTemplate", "assign", "deferItem", "item", "aiItems", "deleteItem", "moveItem", "generate", "submit", "cancel", "ready", "complete", "executionClaim", "executionRelease", "completionNote", "verificationVersion", "revert", "verify", "regress", "archive", "gitCommitted", "requirementDraft") {
+	if !coreIn(coreString(a["op"]), "deleteProject", "projectFolder", "projectDescription", "projectRemote", "projectDir", "projectSync", "guidance", "projectRuntime", "verifySource", "publishScript", "baselineTemplate", "assign", "deferItem", "item", "aiItems", "aiCandidateSubmit", "deleteItem", "moveItem", "generate", "submit", "cancel", "ready", "complete", "executionClaim", "executionRelease", "completionNote", "verificationVersion", "revert", "verify", "regress", "archive", "gitCommitted", "requirementDraft") {
 		return nil
 	}
 	id, ok := a["project"].(string)
@@ -868,6 +868,50 @@ func Apply(s, a map[string]any) error {
 }
 
 var coreExecutorPattern = regexp.MustCompile(`^(ai|human|(?:plugin|agent):[a-zA-Z0-9_.-]+)$`)
+var coreChatSubmissionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func coreSubmitChatCandidates(project map[string]any, session string, list []any, now string) error {
+	if !coreChatSubmissionID.MatchString(session) {
+		return errors.New("会话标识无效")
+	}
+	// Keep receipts in the same project transaction as the new requirements,
+	// including when a caller retries after losing the original response.
+	next := map[string]any{
+		"deliveryGuidance": project["deliveryGuidance"],
+		"nextNumber":       project["nextNumber"],
+		"items":            append([]any{}, coreList(project["items"])...),
+	}
+	receipts := coreMap(coreClone(project["aiCandidateReceipts"]))
+	seen := map[string]bool{}
+	for _, value := range list {
+		item := coreMap(value)
+		id := coreString(item["id"])
+		if !coreChatSubmissionID.MatchString(id) || seen[id] {
+			return errors.New("候选标识无效或重复")
+		}
+		seen[id] = true
+		key := session + "/" + id
+		if coreHas(receipts, key) {
+			continue
+		}
+		body, ok := item["body"].(string)
+		if !ok || strings.TrimSpace(body) == "" {
+			return errors.New("候选需求须填写正文")
+		}
+		action := map[string]any{"title": coreString(item["title"]), "body": body, "criteria": coreString(item["criteria"]),
+			"type": item["type"], "priority": item["priority"]}
+		if err := coreApplyItem(next, action, now); err != nil {
+			return err
+		}
+		items := coreList(next["items"])
+		created := coreMap(items[len(items)-1])
+		receipts[key] = map[string]any{"id": created["id"], "number": created["number"]}
+	}
+	project["items"] = next["items"]
+	project["nextNumber"] = next["nextNumber"]
+	project["aiCandidateReceipts"] = receipts
+	return nil
+}
 
 func coreApplyOperation(s, a map[string]any) error {
 	NormalizeWorkspace(s)
@@ -1167,10 +1211,13 @@ func coreApplyOperation(s, a map[string]any) error {
 		}
 		p["folderId"] = a["folderId"]
 		return nil
-	case "aiItems":
+	case "aiItems", "aiCandidateSubmit":
 		list, ok := a["items"].([]any)
 		if !ok || len(list) == 0 || len(list) > 20 {
 			return errors.New("需求列表无效")
+		}
+		if op == "aiCandidateSubmit" {
+			return coreSubmitChatCandidates(p, coreString(a["chatSession"]), list, now)
 		}
 		for _, v := range list {
 			action := coreMap(coreClone(v))

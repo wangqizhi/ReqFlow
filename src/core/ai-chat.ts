@@ -14,13 +14,20 @@ export type ChatModelInfo = { provider: string; model: string; kind?: 'api' | 'c
 export const chatModelLabel = (info: ChatModelInfo) => [info.provider, info.model].filter(Boolean).join(' / ') + (info.reasoningEffort ? ` · ${info.reasoningEffort}` : '');
 export type ChatMessage = {
   role: 'user' | 'assistant'; content: string; time?: string; images?: ChatImage[]; reasoning?: string; model?: ChatModelInfo;
-  toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft }[]; sourceCounts?: ChatSourceCounts;
+  toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft; candidateId?: string; revisionId?: string }[]; sourceCounts?: ChatSourceCounts;
   interrupted?: boolean;
 };
-export type ChatCandidate = { item: AIDraft & { id: string }; selected: boolean };
+export type ChatReviewField =
+  | { field: 'title' | 'body' | 'type' | 'priority'; before: string; after: string }
+  | { field: 'criteria'; before: string[]; after: string[] };
+export type ChatFieldChange = ChatReviewField & { state: 'applied' | 'conflict' | 'superseded' | 'kept' };
+export type ChatCandidateReview = { id: string; time: string; fields: ChatFieldChange[] };
+export type ChatCandidate = { item: AIDraft & { id: string }; selected: boolean; reviews?: ChatCandidateReview[] };
+export type ChatSubmissionReceipt = { id: string; number: string };
 export type ChatDraft = {
   id: string; input: string; images: ChatImage[]; messages: ChatMessage[]; drafts: ChatCandidate[];
   outgoing?: ChatMessage; queued?: boolean; usage?: ChatUsage;
+  activeCandidate?: string; submittedItems?: ChatSubmissionReceipt[];
 };
 export type ChatUsage = {
   contextTokens: number; inputTokens: number; outputTokens: number; tps: number; estimated: boolean;

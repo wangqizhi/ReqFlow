@@ -8,6 +8,54 @@ import (
 	"testing"
 )
 
+func TestAIChatSubmissionAtomicAndIdempotent(t *testing.T) {
+	directory := t.TempDir()
+	service := NewWorkspaceService(directory)
+	state, err := service.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := coreMap(coreList(coreMap(state["state"])["projects"])[0])
+	id := project["id"]
+	first := map[string]any{"id": "one", "title": "已选甲", "body": "第一条正文"}
+	second := map[string]any{"id": "two", "title": "已选乙", "body": "  "}
+	action := map[string]any{"op": "aiCandidateSubmit", "project": id, "chatSession": "existing-draft", "items": []any{first, second}}
+	if _, err := service.Mutate(action, nil); err == nil {
+		t.Fatal("submitted a candidate without a body")
+	}
+	readProject := func() map[string]any {
+		t.Helper()
+		result, err := NewWorkspaceService(directory).Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return coreFind(coreList(coreMap(result["state"])["projects"]), id)
+	}
+	if saved := readProject(); len(coreList(saved["items"])) != 0 || len(coreMap(saved["aiCandidateReceipts"])) != 0 {
+		t.Fatal("failed request persisted a partial submission")
+	}
+	second["body"] = "第二条正文"
+	initial, err := service.Mutate(action, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Retry from another workspace service after losing the first response.
+	first["body"] = "发出后还在界面上编辑的正文"
+	if _, err = NewWorkspaceService(directory).Mutate(action, nil); err != nil {
+		t.Fatal(err)
+	}
+	saved := readProject()
+	receipts := coreMap(saved["aiCandidateReceipts"])
+	original := coreFind(coreList(coreMap(initial["state"])["projects"]), id)
+	if len(coreList(saved["items"])) != 2 || coreJSON(receipts) != coreJSON(original["aiCandidateReceipts"]) {
+		t.Fatal("retry did not return the same two receipts")
+	}
+	if firstReceipt := coreMap(receipts["existing-draft/one"]); firstReceipt["number"] != "REQ-001" ||
+		coreFind(coreList(saved["items"]), firstReceipt["id"])["body"] != "第一条正文" {
+		t.Fatal("retry changed the first requirement")
+	}
+}
+
 func TestCompletionNoteLifecycle(t *testing.T) {
 	s, p := coreTestState()
 	coreTestApply(t, s, map[string]any{"op": "item", "project": p["id"], "body": "完成说明"})

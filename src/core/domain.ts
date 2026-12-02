@@ -103,6 +103,7 @@ export type Project = {
   items: Item[];
   batches: Batch[];
   nextNumber: number;
+  aiCandidateReceipts?: Record<string, { id: string; number: string }>;
   dir?: string; // 本地路径或 ssh://user@host:port/absolute/path
   remote?: RemoteSettings;
   terminalCli?: string;
@@ -374,7 +375,7 @@ export async function projectConcurrencyToken(p: Project): Promise<string> {
   }));
 }
 export function mutationProjectIds(a: any): string[] | null {
-  const localOps = ['deleteProject', 'projectFolder', 'projectDescription', 'projectRemote', 'projectDir', 'projectSync', 'guidance', 'projectRuntime', 'verifySource', 'publishScript', 'baselineTemplate', 'assign', 'deferItem', 'item', 'aiItems', 'deleteItem', 'moveItem', 'generate', 'submit', 'cancel', 'complete', 'completionNote', 'verificationVersion', 'revert', 'verify', 'regress', 'archive', 'gitCommitted'];
+  const localOps = ['deleteProject', 'projectFolder', 'projectDescription', 'projectRemote', 'projectDir', 'projectSync', 'guidance', 'projectRuntime', 'verifySource', 'publishScript', 'baselineTemplate', 'assign', 'deferItem', 'item', 'aiItems', 'aiCandidateSubmit', 'deleteItem', 'moveItem', 'generate', 'submit', 'cancel', 'complete', 'completionNote', 'verificationVersion', 'revert', 'verify', 'regress', 'archive', 'gitCommitted'];
   if (!(localOps.includes(a?.op) || ['requirementDraft', 'executionClaim', 'executionRelease'].includes(a?.op)) || typeof a.project !== 'string') return null;
   return [...new Set(a.op === 'moveItem' ? [a.project, a.targetProject] : [a.project])];
 }
@@ -531,6 +532,30 @@ async function applyOperation(s: Workspace, a: any) {
     ordered.splice(a.position === 'top' ? 0 : ordered.indexOf(target) + (a.position === 'after' ? 1 : 0), 0, p);
     let index = 0;
     s.projects = s.projects.map(pr => peers.includes(pr) ? ordered[index++] : pr);
+    return;
+  }
+  if (a.op === 'aiCandidateSubmit') {
+    if (!Array.isArray(a.items) || !a.items.length || a.items.length > 20) throw Error('需求列表无效');
+    const validId = (id: unknown) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+    if (!validId(a.chatSession)) throw Error('会话标识无效');
+    const next = { ...p, items: [...p.items] };
+    const nextState = { ...s, projects: s.projects.map(project => project === p ? next : project) };
+    const receipts = { ...p.aiCandidateReceipts };
+    const seen = new Set<string>();
+    for (const item of a.items) {
+      if (!validId(item?.id) || seen.has(item.id)) throw Error('候选标识无效或重复');
+      seen.add(item.id);
+      const key = a.chatSession + '/' + item.id;
+      if (receipts[key]) continue;
+      if (typeof item.body !== 'string' || !item.body.trim()) throw Error('候选需求须填写正文');
+      await applyOperation(nextState, {
+        op: 'item', project: p.id, title: item.title || '', body: item.body, criteria: item.criteria || '',
+        type: item.type, priority: item.priority, attachments: [],
+      });
+      const { id, number } = next.items.at(-1)!;
+      receipts[key] = { id, number };
+    }
+    Object.assign(p, { items: next.items, nextNumber: next.nextNumber, aiCandidateReceipts: receipts });
     return;
   }
   if (a.op === 'aiItems') {

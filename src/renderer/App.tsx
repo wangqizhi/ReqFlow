@@ -537,6 +537,7 @@ export default function App() {
         setSaved('保存中…');
       }
       const initialDraft = JSON.stringify(workspaceRef.current?.projects.find(pr => pr.id === action.project)?.requirementDraft);
+      const chatSubmission = action.op === 'aiCandidateSubmit';
       const canRebase = action.op === 'requirementDraft' || (action.op === 'executionRelease' && !!action.run) || (action.op === 'item' && !action.id);
       const save = async () => {
         const scopes = mutationProjectIds(action);
@@ -558,7 +559,9 @@ export default function App() {
         const sameDraft = project && JSON.stringify(project.requirementDraft) === initialDraft;
         setData(latest.state); workspaceRef.current = latest.state;
         setVersion(latest.version); versionRef.current = latest.version;
-        if (canRebase && (sameDraft || action.op === 'executionRelease')) r = await save();
+        const hasReceipts = chatSubmission && action.items.every((item: { id: string }) =>
+          project?.aiCandidateReceipts?.[action.chatSession + '/' + item.id]);
+        if (hasReceipts || (canRebase && project && (sameDraft || action.op === 'executionRelease'))) r = await save();
       }
       if (!r.ok) throw Error(r.error);
       if (r.version >= versionRef.current) { setData(r.state); workspaceRef.current = r.state; setVersion(r.version); versionRef.current = r.version; }
@@ -1515,7 +1518,7 @@ export default function App() {
                     </div>
                   </article>
                 ) : (
-                  <article key={i.id} className={'req-card' + (selected.includes(i.id) ? ' chosen' : '')}>
+                  <article key={i.id} data-requirement-id={i.id} tabIndex={-1} className={'req-card' + (selected.includes(i.id) ? ' chosen' : '')}>
                     {/* 需求池延迟需求保留手动勾选（全选自动跳过）；排期/执行中列表仅显示可操作需求 */}
                     {['feature', 'generate', 'executing'].includes(tab) && (tab === 'feature' ? eligible(i) : actionEligible(i)) && (
                       <div className="card-selection">
@@ -1675,7 +1678,29 @@ export default function App() {
           <p>确认 {releaseItem.number} 的 {releaseItem.aiExecution && clientLabels[releaseItem.aiExecution.client]} 已停止执行后释放。释放后其他 AI 可以领取，原运行记录将不能再提交完成。</p>
           <div className="settings-actions"><button className="btn" disabled={busy} onClick={() => setReleaseItem(null)}>取消</button><button className="btn primary" disabled={busy} onClick={async () => { if (await act({ op: 'executionRelease', id: releaseItem.id, run: releaseItem.aiExecution?.runId, note: '用户手动释放中断任务' })) { setReleaseItem(null); notify('任务已释放，可重新领取'); } }}>确认释放</button></div>
         </div></div>}
-      {aiOpen && p && <AIRequirements key={p.id} project={p} onClose={() => setAiOpen(false)} insert={async (items) => { const r = await act({op: 'aiItems', items: items.map((i) => ({...i, criteria: i.criteria.join('\n')}))}); if (r) { setTab('feature'); notify('AI 需求已加入待执行'); } return !!r; }} />}
+      {aiOpen && p && <AIRequirements key={p.id} project={p} onClose={() => setAiOpen(false)}
+        statusLabel={item => item.archived ? '已归档' : executing(item) ? '执行中' : labels[item.status] || item.status}
+        insert={async (session, items) => {
+          const r = await act({ op: 'aiCandidateSubmit', chatSession: session, items: items.map(i => ({ ...i, criteria: i.criteria.join('\n') })) }, true);
+          if (!r) throw Error('提交失败，候选和勾选已保留，可以重试。');
+          const receipts = r.projects.find(project => project.id === p.id)?.aiCandidateReceipts;
+          return items.map(item => {
+            const receipt = receipts?.[session + '/' + item.id];
+            if (!receipt) throw Error('未收到入池编号，候选已保留，可以重试。');
+            return receipt;
+          });
+        }}
+        openPool={receipt => {
+          setTab('feature');
+          setTypeFilter('all');
+          setQuery(receipt.number);
+          setAiOpen(false);
+          requestAnimationFrame(() => {
+            const card = document.querySelector<HTMLElement>(`[data-requirement-id="${CSS.escape(receipt.id)}"]`);
+            card?.focus({ preventScroll: true });
+            card?.scrollIntoView({ block: 'center' });
+          });
+        }} />}
       {directoryPicker && <div className="overlay" role="dialog" aria-modal="true" aria-label="选择项目目录"><div className="dialog"><h3>选择项目目录</h3><p>绑定本地文件夹，或连接远程服务器选择目录。</p><div className="settings-actions"><button className="btn" onClick={async () => { const r = await bridge.pickDir?.(); if (r?.ok && r.dir && await act({ op: 'projectDir', dir: r.dir }, true)) { setDirectoryPicker(false); if (bridge.openProjectBrowser && p) await bridge.openProjectBrowser(p.id); else setBrowserOpen(true); } }}>本地文件夹</button><button className="btn primary" onClick={() => { setDirectoryPicker(false); setSSHPicker(true); }}>远程服务器</button><button className="btn" onClick={() => setDirectoryPicker(false)}>取消</button></div></div></div>}
       {sshPicker && <SSHDirectory initial={p?.dir} onClose={() => setSSHPicker(false)} onSelect={async dir => { if (await act({ op: 'projectDir', dir }, true)) { setSSHPicker(false); if (bridge.openProjectBrowser && p) await bridge.openProjectBrowser(p.id); else setBrowserOpen(true); } else { throw Error('项目目录未保存，请查看主界面提示'); } }} />}
       {projectManagerOpen && <ProjectManager data={data} busy={busy} act={act} onClose={() => setProjectManagerOpen(false)} />}
