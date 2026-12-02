@@ -251,7 +251,7 @@ func run() (int, error) {
 		w := mygo.NewWindow(mygo.WindowOptions{Title: "ReqFlow · 需求流", Width: windowWidth, Height: windowHeight,
 			X: area.X + (area.Width-windowWidth)/2, Y: area.Y + (area.Height-windowHeight)/2,
 			MinWidth: minimumWidth, MinHeight: minimumHeight,
-			Frameless: true, DisableMaximize: true, URL: "/", BackgroundColor: "#f5f4f1", Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled, PreloadScript: desktopPreload}})
+			Frameless: true, URL: "/", BackgroundColor: "#f5f4f1", Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled, PreloadScript: desktopPreload}})
 		if icon, e := fs.ReadFile(assets, "app-icon.png"); e == nil {
 			_ = w.SetIcon(icon)
 		}

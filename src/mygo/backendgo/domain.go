@@ -1091,6 +1091,29 @@ func coreApplyOperation(s, a map[string]any) error {
 		}
 		s["projects"] = append(projects, p)
 		return nil
+	case "customPromptTemplate":
+		name, content, err := validateCustomPromptTemplate(a)
+		if err != nil {
+			return err
+		}
+		templates := coreList(s["customPromptTemplates"])
+		id := coreString(a["id"])
+		for _, raw := range templates {
+			template := coreMap(raw)
+			if template["id"] != id && strings.EqualFold(coreString(template["name"]), name) {
+				return errors.New("已存在同名模板")
+			}
+		}
+		if id == "" {
+			s["customPromptTemplates"] = append(templates, map[string]any{"id": coreUUID(), "name": name, "content": content})
+			return nil
+		}
+		template := coreFind(templates, id)
+		if template == nil {
+			return errors.New("模板不存在，请刷新后重试")
+		}
+		template["name"], template["content"] = name, content
+		return nil
 	case "globalBaselineTemplate", "globalPublishTemplate", "globalCorePromptTemplate":
 		k := "baselineTemplate"
 		if op == "globalCorePromptTemplate" {

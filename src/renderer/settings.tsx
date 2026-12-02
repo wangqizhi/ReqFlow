@@ -4,7 +4,7 @@ import { MemorySettingsPanel, emptyMemory } from './memory-settings';
 import { defaultChatContextTokens, minChatContextTokens, maxChatContextTokens, type AISettings, type AIRequestLog, type AICLIStatus, type AIProviderCLI, type AIReasoningEffort } from '../core/ai';
 import type { PublishRequestLog } from '../core/publish-log';
 import { emptyBackup, type BackupSettings, type BackupStatus, type RemoteSettings } from '../core/remote';
-import { DEFAULT_BASELINE_TEMPLATE, DEFAULT_PUBLISH_TEMPLATE, DEFAULT_CORE_PROMPT_TEMPLATE } from '../core/domain';
+import { DEFAULT_BASELINE_TEMPLATE, DEFAULT_PUBLISH_TEMPLATE, DEFAULT_CORE_PROMPT_TEMPLATE, type CustomPromptTemplate } from '../core/domain';
 import { Eye, FolderOpen, Download, Plus, Trash } from './icons';
 import {
   DEFAULT_SHORTCUTS,
@@ -296,6 +296,10 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
   const [coreTpl, setCoreTpl] = useState('');
   const templateOp = (kind: string) => kind === 'core' ? 'globalCorePromptTemplate' : kind === 'publish' ? 'globalPublishTemplate' : 'globalBaselineTemplate';
   const [templateKind, setTemplateKind] = useState('baseline');
+  const [customTemplates, setCustomTemplates] = useState<CustomPromptTemplate[]>([]);
+  const [customTemplate, setCustomTemplate] = useState<CustomPromptTemplate>({ id: '', name: '', content: '' });
+  const savedCustomTemplate = customTemplates.find(template => template.id === customTemplate.id) || { id: '', name: '', content: '' };
+  const customTemplateDirty = fingerprint(customTemplate) !== fingerprint(savedCustomTemplate);
   const templateText = templateKind === 'core' ? coreTpl : templateKind === 'publish' ? publishTpl : baselineTpl;
   const [templateVersion, setTemplateVersion] = useState<number | null>(null); // 保存时做乐观并发校验
   useEffect(() => {
@@ -305,6 +309,7 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
       setBaselineTpl(r.state.baselineTemplate || DEFAULT_BASELINE_TEMPLATE);
       setPublishTpl(r.state.publishTemplate || DEFAULT_PUBLISH_TEMPLATE);
       setCoreTpl(r.state.corePromptTemplate || DEFAULT_CORE_PROMPT_TEMPLATE);
+      setCustomTemplates(r.state.customPromptTemplates || []);
       setSavedTemplates({ baseline: r.state.baselineTemplate || DEFAULT_BASELINE_TEMPLATE, publish: r.state.publishTemplate || DEFAULT_PUBLISH_TEMPLATE, core: r.state.corePromptTemplate || DEFAULT_CORE_PROMPT_TEMPLATE });
       setTemplateVersion(r.version);
     }).catch(() => { /* 读取失败时模板tab仍可查看，保存时报错 */ });
@@ -434,6 +439,19 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
     if (r.ok) setSavedPrefs(fingerprint({ ...draft, defaultProjectDir: draft.defaultProjectDir.trim() }));
     return r;
   }
+  async function saveCustomTemplate(draft: CustomPromptTemplate, expectedVersion: number | null) {
+    const result = await bridge.apply({ op: 'customPromptTemplate', id: draft.id || undefined, name: draft.name, content: draft.content, expectedVersion });
+    if (!result.ok) {
+      if (result.code === 'VERSION_CONFLICT') setTemplateConflict(true);
+      return result;
+    }
+    const templates = result.state.customPromptTemplates || [];
+    const saved = templates.find(template => draft.id ? template.id === draft.id : template.name === draft.name.trim());
+    setCustomTemplates(templates);
+    setTemplateVersion(result.version);
+    if (saved) setCustomTemplate(current => fingerprint(current) === fingerprint(draft) ? saved : { ...current, id: saved.id });
+    return result;
+  }
   async function saveCurrentTab(): Promise<boolean> {
     if (savingRef.current) return false;
     // 保存前固定本次写入的编辑态快照；保存期间的新输入不会被误标为已保存（REQ-288）。
@@ -444,6 +462,7 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
     if (tab === 'template') {
       const kind = templateKind, text = templateText, version = templateVersion;
       setTemplateConflict(false);
+      if (kind === 'custom') return perform(() => saveCustomTemplate(customTemplate, version), '自定义模板已保存', 'save');
       return perform(async () => {
         const r = await bridge.apply({ op: templateOp(kind), text, expectedVersion: version === null ? undefined : version });
         if (!r.ok) {
@@ -498,6 +517,7 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
       const r = await bridge.getWorkspace();
       if (!r.ok) throw Error(r.error || '刷新失败');
       setTemplateVersion(r.version);
+      setCustomTemplates(r.state.customPromptTemplates || []);
       setTemplateConflict(false);
       setMessage('已刷新到最新版本，请重新保存'); setMessageKind('ok');
     } catch (e: any) { setMessage(e.message); setMessageKind('err'); }
@@ -509,7 +529,7 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
   const memoryDirty = memoryLoaded && fingerprint(memory) !== savedMemory;
   const shortcutsDirty = shortcutsLoaded && fingerprint(shortcuts) !== savedShortcuts;
   const prefsDirty = prefsLoaded && fingerprint({ ...prefs, defaultProjectDir: prefs.defaultProjectDir.trim() }) !== savedPrefs;
-  const dirty = aiDirty || backupDirty || templateDirty || logDirty || memoryDirty || shortcutsDirty || prefsDirty;
+  const dirty = aiDirty || backupDirty || templateDirty || customTemplateDirty || logDirty || memoryDirty || shortcutsDirty || prefsDirty;
   useImperativeHandle(ref, () => ({ requestLeave() { if (savingRef.current) { setMessage('设置正在保存，请稍候…'); setMessageKind('info'); return; } if (busy) return; if (dirty) setLeaveConfirm(true); else onLeave(); } }));
   useEffect(() => {
     if (!leaveConfirm || busy || saving) return;
@@ -529,7 +549,7 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
     const templateTexts: Record<string, string> = { baseline: baselineTpl, publish: publishTpl, core: coreTpl };
     const success = await perform(async () => {
       if (aiDirty) { const r = await bridge.saveAISettings(payloadAI); if (!r.ok) return r; setSavedAI(fingerprint(payloadAI)); }
-      if (templateDirty) {
+      if (templateDirty || customTemplateDirty) {
         let version = templateVersion;
         for (const [kind, text, saved] of [['baseline', templateTexts.baseline, savedTemplates.baseline], ['publish', templateTexts.publish, savedTemplates.publish], ['core', templateTexts.core, savedTemplates.core]]) {
           if (text === saved) continue;
@@ -537,6 +557,7 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
           if (!r.ok) { if (r.code === 'VERSION_CONFLICT') setTemplateConflict(true); return r; }
           version = r.version; setTemplateVersion(version); setSavedTemplates(previous => ({ ...previous, [kind]: text }));
         }
+        if (customTemplateDirty) { const r = await saveCustomTemplate(customTemplate, version); if (!r.ok) return r; }
       }
       if (backupDirty) { const r = await bridge.saveBackupSettings!(payloadBackup); if (!r.ok) return r; setSavedBackup(fingerprint(payloadBackup)); }
       if (logDirty) { const r = await bridge.savePublishLogSettings!({ enabled: payloadLogging }); if (!r.ok) return r; setSavedPublishLogging(payloadLogging); }
@@ -595,10 +616,21 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
           e.preventDefault();
           if (!busy && !saving && tabReady) void saveAndFinish();
         }}>
-          <div className="segmented" role="group" aria-label="提示词模板类型">{[['baseline', '基线需求'], ['publish', '发布功能需求'], ['core', '核心需求']].map(([id, label]) => <button type="button" key={id} disabled={busy} aria-pressed={templateKind === id} className={templateKind === id ? 'on' : ''} onClick={() => { setTemplateKind(id); setMessage(''); setTemplateConflict(false); }}>{label}</button>)}</div>
+          <div className="segmented" role="group" aria-label="提示词模板类型">{[['baseline', '基线需求'], ['publish', '发布功能需求'], ['core', '核心需求'], ['custom', '自定义模板']].map(([id, label]) => <button type="button" key={id} disabled={busy} aria-pressed={templateKind === id} className={templateKind === id ? 'on' : ''} onClick={() => { setTemplateKind(id); setMessage(''); setTemplateConflict(false); }}>{label}</button>)}</div>
+          {templateKind === 'custom' ? <>
+            <div className="custom-template-list" role="group" aria-label="自定义模板列表">
+              <button type="button" className="btn sm" disabled={busy || saving || customTemplateDirty} onClick={() => setCustomTemplate({ id: '', name: '', content: '' })}>新建模板</button>
+              {customTemplates.map(template => <button type="button" className="tag-btn" key={template.id} title={template.name}
+                aria-pressed={customTemplate.id === template.id} disabled={busy || saving || customTemplateDirty} onClick={() => setCustomTemplate(template)}>{template.name}</button>)}
+              {customTemplateDirty && <button type="button" className="btn sm plain" disabled={busy || saving} onClick={() => setCustomTemplate(savedCustomTemplate)}>放弃修改</button>}
+            </div>
+            <label className="field">模板名称<input value={customTemplate.name} disabled={!tabReady || busy} maxLength={80} required onChange={event => setCustomTemplate({ ...customTemplate, name: event.target.value })} /></label>
+            <label className="field">模板内容<textarea value={customTemplate.content} disabled={!tabReady || busy} maxLength={20000} rows={8} required onChange={event => setCustomTemplate({ ...customTemplate, content: event.target.value })} /></label>
+          </> : <>
           <p className="settings-hint">{templateKind === 'core' ? '指派给 CLI 时使用此核心提示词。占位词：{{requirement_count}} 数量、{{requirement_ids}} 编号及 ID、{{project_name}} 名称、{{project_dir}} 目录、{{project_description}} 背景、{{guidance_version}} 引导词版本、{{guidance}} 引导词、{{context_rules}} 项目守则、{{requirements}} 需求及验收、{{delivery_guidance}} 交付引导。保存后对下一次指派生效。' : templateKind === 'publish' ? '「记录新需求 → 发布功能需求」使用这里的模板。发布入口应调用用户部署脚本；没有部署配置时先确认目标位置和部署细节。' : '「记录新需求 → 基线需求」用这里的模板预填一条需求。优先级：项目模板 > 全局模板 > 内置默认模板。'}</p>
           <label className="field">{templateKind === 'core' ? '核心需求模板' : templateKind === 'publish' ? '全局发布需求模板' : '全局基准需求模板'}<textarea rows={8} value={templateText} disabled={busy || templateVersion === null} onChange={(e) => templateKind === 'core' ? setCoreTpl(e.target.value) : templateKind === 'publish' ? setPublishTpl(e.target.value) : setBaselineTpl(e.target.value)} placeholder="清空并保存即可恢复内置默认模板" /></label>
           <p className="settings-hint">{templateKind === 'baseline' ? '每个项目可在「编辑设置 → 基线需求模板」里单独覆盖；' : ''}清空并保存则恢复内置默认模板。修改完成后点击右下角「保存设置」。</p>
+          </>}
           {templateConflict && <div className="settings-message err settings-conflict" role="alert"><span>设置已被其他方式修改，请刷新版本后重试。</span><button type="button" className="btn sm" disabled={saving || busy} onClick={() => void refreshTemplateVersion()}>刷新版本</button></div>}
         </form>}
         {tab === 'shortcuts' && <form onSubmit={(e) => {

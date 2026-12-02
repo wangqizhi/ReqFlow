@@ -10,6 +10,59 @@ import (
 	"testing"
 )
 
+func TestAIChatPromptTemplateProposal(t *testing.T) {
+	b := aiTestBackend(t)
+	workspace, err := b.Workspace.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := aiMap(aiArray(aiMap(workspace["state"])["projects"])[0])
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		found := false
+		for _, tool := range aiArray(payload["tools"]) {
+			found = found || aiString(aiMap(aiMap(tool)["function"])["name"]) == aiCreateTemplateToolName
+		}
+		if !found {
+			t.Error("template creation tool was not advertised")
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"create_prompt_template","arguments":"{\"name\":\" Sprint Check \",\"content\":\" Summarize current work. \"}"}}]}}]}`))
+	}))
+	defer server.Close()
+	if _, err := b.saveAISettings(aiTestSettings(server.URL)); err != nil {
+		t.Fatal(err)
+	}
+	value, _, err := b.InvokeAI("ai:requirements", []any{project["id"], "chat", "创建一个提示词模板", []any{}, nil, "", []any{}, "", "", map[string]any{"allowPoolMutations": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, ok := aiMap(value)["promptTemplate"].(map[string]string)
+	if !ok || proposal["name"] != "Sprint Check" || proposal["content"] != "Summarize current work." {
+		t.Fatalf("unexpected proposal: %v", value)
+	}
+	workspace, err = b.Workspace.Get()
+	if err != nil || len(coreList(coreMap(workspace["state"])["customPromptTemplates"])) != 0 {
+		t.Fatalf("proposing a template must not save it: %v", err)
+	}
+	if _, err := b.desktopApply(map[string]any{"op": "customPromptTemplate", "name": proposal["name"], "content": proposal["content"]}); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err = b.Workspace.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	templates := coreList(coreMap(workspace["state"])["customPromptTemplates"])
+	if len(templates) != 1 || coreMap(templates[0])["content"] != proposal["content"] {
+		t.Fatalf("template was not persisted: %v", templates)
+	}
+	if _, err := b.desktopApply(map[string]any{"op": "customPromptTemplate", "name": "sprint check", "content": "other"}); err == nil {
+		t.Fatal("duplicate template should be rejected")
+	}
+}
+
 // REQ-315/319/320：只追问未建候选时自动补建第一版候选，记录模型，并告知模型已追问过。
 func TestAIRequirementChatDraftsWhenOnlyAsking(t *testing.T) {
 	b := aiTestBackend(t)
@@ -42,7 +95,9 @@ func TestAIRequirementChatDraftsWhenOnlyAsking(t *testing.T) {
 	if _, err = b.saveAISettings(settings); err != nil {
 		t.Fatal(err)
 	}
-	value, _, err := b.InvokeAI("ai:requirements", []any{project["id"], "chat", "我想要导出需求", []any{}, nil, "", []any{}})
+	turn := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	request := []any{project["id"], "chat", "我想要导出需求", []any{}, nil, "", []any{}, "", turn, map[string]any{"trackDiscussionUsage": true}}
+	value, _, err := b.InvokeAI("ai:requirements", request)
 	result := aiMap(value)
 	items := aiArray(result["items"])
 	if err != nil || len(calls) != 2 || len(items) != 1 || aiMap(items[0])["title"] != "导出需求" || result["reply"] != "请问导出需要支持哪些格式？" {
@@ -58,6 +113,20 @@ func TestAIRequirementChatDraftsWhenOnlyAsking(t *testing.T) {
 	model := aiMap(result["model"])
 	if model["provider"] != "测试供应商" || model["model"] != "provider-model-v2" || model["kind"] != "api" || model["host"] == nil {
 		t.Fatalf("model info: %v", model)
+	}
+	if err := b.saveDiscussionUsage(aiString(project["id"]), turn, model, usage); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.aiChatStore("ai:chat:clear-history", []any{project["id"]}); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := b.discussionStatsUsage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := aiMap(stats)["turns"].([]discussionUsageRow)
+	if len(rows) != 1 || rows[0].TurnID != turn || rows[0].Input != 200 || rows[0].Output != 40 || rows[0].Estimated || rows[0].Model != "provider-model-v2" {
+		t.Fatalf("discussion usage should keep one exact row independent of history and candidates: %+v", rows)
 	}
 
 	// 用户已回答追问：告知模型不再追问；没有可识别需求时整理轮返回空 changes，候选保持不变。

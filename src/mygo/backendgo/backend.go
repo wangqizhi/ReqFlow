@@ -342,6 +342,8 @@ func (b *Backend) Invoke(ctx context.Context, channel string, args []any) (resul
 			return nil, e
 		}
 		return workspaceResponse(desktopOK(r), desktopArg(args, 0)), nil
+	case "stats:discussion-usage":
+		return b.discussionStatsUsage()
 	case "stats:antigravity-usage":
 		record, err := b.Workspace.store.read()
 		if err != nil {
@@ -444,10 +446,12 @@ func (b *Backend) Invoke(ctx context.Context, channel string, args []any) (resul
 		return desktopOK(nil), err
 	case "window:control":
 		action := desktopText(args, 0)
-		if action != "minimize" && action != "close" && action != "confirmClose" && action != "confirmStopPublish" {
+		switch action {
+		case "minimize", "toggleMaximize", "isMaximized", "close", "confirmClose", "confirmStopPublish":
+			return desktopNative(b, "window."+action)
+		default:
 			return nil, errors.New("窗口操作无效")
 		}
-		return desktopNative(b, "window."+action)
 	case "dir:pick", "ssh:pick", "file:pickProgram":
 		opts := map[string]any{"title": "选择项目目录", "properties": []string{"openDirectory", "createDirectory"}}
 		if channel == "ssh:pick" {

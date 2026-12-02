@@ -97,6 +97,7 @@ const channels = {
   getWorkspace: 'workspace:get',
   getLocalWorkspace: 'workspace:local',
   getAntigravityStatsUsage: 'stats:antigravity-usage',
+  getDiscussionStatsUsage: 'stats:discussion-usage',
   getLocalStatsUsage: 'stats:local-usage',
   apply: 'workspace:apply',
   appInfo: 'app:info',

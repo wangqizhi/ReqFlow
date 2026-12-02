@@ -38,6 +38,7 @@ export type ChatMessage = {
   role: 'user' | 'assistant'; content: string; time?: string; images?: ChatImage[]; reasoning?: string; model?: ChatModelInfo;
   toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft; candidateId?: string; revisionId?: string; proposal?: boolean }[];
   poolActions?: ChatPoolAction[];
+  promptTemplate?: { id: string; name: string; content: string; saved?: boolean };
   sourceCounts?: ChatSourceCounts;
   interrupted?: boolean;
 };

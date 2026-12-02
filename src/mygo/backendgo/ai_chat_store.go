@@ -6,12 +6,63 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 )
 
 const aiChatSchema = `PRAGMA busy_timeout=15000;
 CREATE TABLE IF NOT EXISTS chat_state (project TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(project, kind));
 CREATE TABLE IF NOT EXISTS chat_turns (seq INTEGER PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, time TEXT NOT NULL, title TEXT NOT NULL, messages TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS chat_turns_project_session ON chat_turns(project, session, seq);`
+CREATE INDEX IF NOT EXISTS chat_turns_project_session ON chat_turns(project, session, seq);
+CREATE TABLE IF NOT EXISTS chat_usage (
+  project TEXT NOT NULL, turn TEXT NOT NULL, time TEXT NOT NULL, model TEXT NOT NULL,
+  effort TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, estimated INTEGER NOT NULL,
+  PRIMARY KEY(project, turn)
+);`
+
+type discussionUsageRow struct {
+	ProjectID string `json:"projectId"`
+	TurnID    string `json:"turnId"`
+	Time      string `json:"time"`
+	Model     string `json:"model"`
+	Effort    string `json:"reasoningEffort,omitempty"`
+	Input     int    `json:"inputTokens"`
+	Output    int    `json:"outputTokens"`
+	Estimated bool   `json:"estimated,omitempty"`
+}
+
+func (b *Backend) saveDiscussionUsage(project, turn string, model, usage map[string]any) error {
+	db, err := b.openAIChat()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.Exec(`INSERT INTO chat_usage(project, turn, time, model, effort, input, output, estimated) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(project, turn) DO NOTHING`, project, turn, time.Now().UTC().Format(time.RFC3339Nano),
+		aiString(model["model"]), aiString(model["reasoningEffort"]), usage["inputTokens"], usage["outputTokens"], usage["estimated"])
+	return err
+}
+
+func (b *Backend) discussionStatsUsage() (any, error) {
+	db, err := b.openAIChat()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT project, turn, time, model, effort, input, output, estimated FROM chat_usage ORDER BY time DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	usage := []discussionUsageRow{}
+	for rows.Next() {
+		var row discussionUsageRow
+		if err := rows.Scan(&row.ProjectID, &row.TurnID, &row.Time, &row.Model, &row.Effort, &row.Input, &row.Output, &row.Estimated); err != nil {
+			return nil, err
+		}
+		usage = append(usage, row)
+	}
+	return desktopOK(map[string]any{"turns": usage}), rows.Err()
+}
 
 func (b *Backend) openAIChat() (*sql.DB, error) {
 	db, err := sql.Open("sqlite", filepath.Join(b.DataDir, "ai-chat.sqlite"))

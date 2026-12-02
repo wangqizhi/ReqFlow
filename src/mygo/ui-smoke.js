@@ -39,6 +39,12 @@
   const controlsDragRegion = getComputedStyle(document.querySelector('.window-controls')).getPropertyValue('--app-region').trim();
   const rightGap = innerWidth - document.querySelector('.window-close').getBoundingClientRect().right;
   checks.windowSpacing = { ok: Math.abs(rightGap - 8) < 1, rightGap };
+  await click(document.querySelector('.window-controls [aria-label="最大化窗口"]'));
+  const maximized = await window.reqflow.windowControl('isMaximized');
+  await waitFor(() => document.querySelector('.window-controls [aria-label="还原窗口"]'));
+  await click(document.querySelector('.window-controls [aria-label="还原窗口"]'));
+  const restored = !(await window.reqflow.windowControl('isMaximized'));
+  checks.mainWindowMaximize = { ok: maximized && restored };
   const contextEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
   document.body.dispatchEvent(contextEvent);
   const contextInput = document.createElement('input');
@@ -443,11 +449,17 @@
       await waitFor(() => !!document.querySelector('.chat-req-checklist') && document.querySelector('.chat-feed').textContent.includes('三屏聊天测试需求'));
       const metricsText = document.querySelector('.harness-metrics').textContent;
       const hasTokenAndTpm = metricsText.includes('入') && metricsText.includes('出') && metricsText.includes('TPM');
-      const targetCard = [...document.querySelectorAll('.chat-req-item')].find(el => el.textContent.includes('三屏聊天测试需求'));
+      let targetCard = [...document.querySelectorAll('.chat-req-item')].find(el => el.textContent.includes('三屏聊天测试需求'));
       const addBtn = targetCard?.querySelector('.chat-req-item-cta button');
       await click(addBtn);
       await waitFor(() => document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('三屏聊天测试需求'));
+      targetCard = [...document.querySelectorAll('.chat-submitted-requirement')].find(el => el.textContent.includes('三屏聊天测试需求'));
       const hasAddedBadge = targetCard.textContent.includes('已入池');
+      const collapsedCandidate = !targetCard.querySelector('.chat-submitted-details');
+      await click(targetCard.querySelector('[aria-expanded="false"]'));
+      const expandedCandidate = targetCard.querySelector('.chat-submitted-details')?.textContent.includes('右侧需求池即时出现');
+      await click(targetCard.querySelector('[aria-expanded="true"]'));
+      checks.submittedCandidate = { ok: collapsedCandidate && expandedCandidate && !targetCard.querySelector('.chat-submitted-details') };
 
       // REQ-371：思考模式默认显示一行预览，点击「展开」显示完整思考内容，点击「收起」恢复单行
       const reasoningBlock = [...document.querySelectorAll('.chat-msg.assistant .chat-reasoning')].at(-1);
@@ -558,8 +570,17 @@
       await waitFor(() => !!getAssignBtn() && !getAssignBtn().disabled);
       await click(getAssignBtn());
       await waitFor(() => !!document.querySelector('.assign-picker-dialog'));
-      const assignDialogOk = document.querySelector('.assign-picker-dialog').textContent.includes('指派 Agent 执行') &&
-        document.querySelector('.assign-picker-dialog').textContent.includes('三屏聊天测试需求');
+      const assignDialog = document.querySelector('.assign-picker-dialog');
+      const assignDialogOk = assignDialog.textContent.includes('指派 Agent 执行') && assignDialog.textContent.includes('三屏聊天测试需求');
+      const assignRow = [...assignDialog.querySelectorAll('.assign-pick-row')].find(row => row.textContent.includes('三屏聊天测试需求'));
+      assignDialog.style.width = '280px';
+      const code = assignRow.querySelector('code'), label = assignRow.querySelector('.assign-title'), status = assignRow.querySelector('.assign-state');
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const narrowRow = range.getClientRects().length === 1 && label.title.includes('三屏聊天测试需求') &&
+        label.getBoundingClientRect().right <= status.getBoundingClientRect().left &&
+        status.getBoundingClientRect().right <= assignRow.getBoundingClientRect().right;
+      checks.narrowAssignmentRow = { ok: narrowRow };
       await click(document.querySelector('.assign-picker-dialog [aria-label="关闭指派浮层"]'));
       await waitFor(() => !document.querySelector('.assign-picker-dialog'));
 
@@ -585,6 +606,46 @@
         const barBg = getComputedStyle(termHost.querySelector('.terminal-collapsed-bar')).backgroundColor;
         const paneBg = getComputedStyle(document.querySelector('.chat-pane')).backgroundColor;
         chatTerminalOk = termRect.right <= paneRect.right + 1 && barBg === paneBg && barBg !== 'rgb(28, 25, 23)';
+
+        const readAgent = window.reqflow.readAgent;
+        const getContext = HTMLCanvasElement.prototype.getContext;
+        let output = '', webglAttempts = 0, denyWebgl = false;
+        window.reqflow.readAgent = async (_id, offset) => ({ ok: true, data: btoa(output.slice(offset)), offset: output.length });
+        HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+          if (kind === 'webgl2') { webglAttempts++; if (denyWebgl) return null; }
+          return getContext.call(this, kind, ...args);
+        };
+        try {
+          await click(termHost.querySelector('.publish-terminal-reopen'));
+          await waitFor(() => termHost.querySelector('.xterm') && webglAttempts > 0);
+          const xterm = termHost.querySelector('.xterm');
+          const scroll = termHost.querySelector('.agent-history-scroll');
+          const emptyHasNoScrollbar = scroll.clientHeight === scroll.scrollHeight && scroll.tabIndex === -1;
+          const gpuActive = !!xterm.querySelector('.xterm-screen > canvas');
+          output = Array.from({ length: 400 }, (_, index) => `Terminal line ${index}\r\n`).join('');
+          await waitFor(() => scroll.scrollHeight > scroll.clientHeight && scroll.tabIndex === 0);
+          const dockedHeight = termHost.clientHeight;
+          const stoppedViaIcon = !!termHost.querySelector('button[aria-label="停止终端进程"] svg');
+          await setVal('切换终端时保留的草稿');
+          await click(termHost.querySelector('button[aria-label="最大化到聊天区"]'));
+          const fillMiddle = termHost.clientHeight > dockedHeight && termHost.getBoundingClientRect().right <= paneRect.right + 1 && !!document.querySelector('.chat-flow-panel');
+          await click(document.getElementById('chat-view-tab-chat'));
+          const chatPreserved = termHost.hidden && textarea.value === '切换终端时保留的草稿' && document.querySelector('.chat-feed').textContent.includes('三屏聊天测试需求');
+          denyWebgl = true;
+          const previousAttempts = webglAttempts;
+          await click(document.getElementById('chat-view-tab-terminal'));
+          output += 'Renderer fallback stays live';
+          await waitFor(() => webglAttempts > previousAttempts && xterm.querySelector('.xterm-rows')?.textContent.includes('Renderer fallback stays live'));
+          await click(termHost.querySelector('button[aria-label="恢复底部终端"]'));
+          const terminalPreserved = !termHost.classList.contains('expanded') && termHost.querySelector('.xterm') === xterm && textarea.value === '切换终端时保留的草稿';
+          checks.chatTerminalLayout = { ok: stoppedViaIcon && fillMiddle && chatPreserved && terminalPreserved };
+          checks.chatTerminalRenderer = { ok: true, gpuActive, fallback: true };
+          checks.chatTerminalScrollbar = { ok: emptyHasNoScrollbar && Math.abs(scroll.scrollTop - (scroll.scrollHeight - scroll.clientHeight)) < 2 };
+          await click(termHost.querySelector('[aria-label="收起 PowerShell 终端"]'));
+        } finally {
+          window.reqflow.readAgent = readAgent;
+          HTMLCanvasElement.prototype.getContext = getContext;
+        }
       }
 
       // REQ-360：验证聊天框增删改需求池、显示状态及已排期需求锁定提示
@@ -656,6 +717,89 @@
         darkChecklistNoGreen, darkSubmittedBg, themeChecks, modalEditKeptChat, verifyPublishBtnOk,
         assignDialogOk, flowCollapseOk, chatTerminalOk, hasLockedHint, hasStagePill, atFileSearchOk, slashCommandsOk,
       };
+
+      const scheduleToggle = document.querySelector('.stage-schedule .chat-flow-stage-toggle');
+      const waiting = scheduleToggle.querySelector('[aria-label$="条未执行"]');
+      const executing = scheduleToggle.querySelector('[aria-label$="条执行中"]');
+      await click(scheduleToggle);
+      const openStage = [...document.querySelectorAll('.chat-flow-stage-toggle[aria-expanded="true"]')];
+      checks.flowAccordionAndCounts = { ok: openStage.length === 1 && openStage[0] === scheduleToggle && !!waiting && !!executing?.classList.contains('has-pending') };
+
+      await click(document.querySelector('.chat-flow-tools [aria-label="项目设置"]'));
+      const projectDialog = document.querySelector('.project-guide-dialog');
+      checks.chatProjectSettings = { ok: !!projectDialog };
+      await click(projectDialog.querySelector('[aria-label="关闭"]'));
+
+      const linkedProject = wsNow.state.projects.find(project => project.name === '发布终端UI检查');
+      const sidebarTarget = document.querySelector(`.side-project[data-project-id="${linkedProject.id}"]`);
+      let cliLaunches = 0;
+      const openCLI = window.reqflow.openProjectTerminal;
+      window.reqflow.openProjectTerminal = async id => { cliLaunches++; return { ok: id === linkedProject.id }; };
+      try {
+        sidebarTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 100, clientY: 200 }));
+        await waitFor(() => document.querySelector('.sidebar-project-menu'));
+        const actions = [...document.querySelectorAll('.sidebar-project-menu button')];
+        const labels = actions.map(action => action.textContent.trim());
+        await click(actions[1]);
+        const confirmation = document.querySelector('[aria-label="确认在 CLI 中打开"]');
+        const safe = !!confirmation && cliLaunches === 0;
+        await click([...confirmation.querySelectorAll('button')].find(el => el.textContent === '确认'));
+        await waitFor(() => !document.querySelector('[aria-label="确认在 CLI 中打开"]'));
+        checks.sidebarProjectContextMenu = { ok: safe && cliLaunches === 1 && labels.join('|') === '在资源管理器中打开|在 CLI 中打开|浏览项目|运行|发布|删除' };
+      } finally { window.reqflow.openProjectTerminal = openCLI; }
+
+      const add = document.querySelector('[data-popover-trigger="add"]');
+      const send = document.querySelector('.harness-composer button[type="submit"]');
+      await click(add);
+      const menu = document.querySelector('.harness-add-popover');
+      const showTemplate = [...menu.querySelectorAll('button')].find(el => el.textContent === '模板');
+      await click(showTemplate);
+      const templateMenu = document.querySelector('.harness-template-menu');
+      checks.chatAddMenu = { ok: add.getBoundingClientRect().left >= send.getBoundingClientRect().right && menu.textContent.includes('添加图片') && menu.textContent.includes('新增需求') && templateMenu.textContent.includes('功能转上下文') && templateMenu.textContent.includes('发布功能需求') };
+      const chatPane = document.querySelector('.chat-pane');
+      chatPane.style.width = '206px';
+      checks.chatAddMenu.narrow = add.getBoundingClientRect().right <= chatPane.getBoundingClientRect().right && menu.getBoundingClientRect().left >= chatPane.getBoundingClientRect().left;
+      checks.chatAddMenu.ok &&= checks.chatAddMenu.narrow;
+      chatPane.style.width = '';
+      await click(add);
+
+      const templateName = '聊天测试模板';
+      window.reqflow.aiRequirements = async () => ({ ok: true, reply: '已拟好模板', promptTemplate: { name: templateName, content: '检查指定功能并记录结果。' } });
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textareaAfterHistory, '创建一个自定义模板');
+      textareaAfterHistory.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor(() => !send.disabled);
+      await click(send);
+      await waitFor(() => !!document.querySelector('.chat-prompt-template button'));
+      const beforeSave = !(await window.reqflow.getWorkspace()).state.customPromptTemplates?.some(template => template.name === templateName);
+      await click(document.querySelector('.chat-prompt-template button'));
+      await waitFor(() => document.querySelector('.chat-prompt-template')?.textContent.includes('模板已保存'));
+      await click(add);
+      await click([...document.querySelectorAll('.harness-add-popover button')].find(el => el.textContent === '模板'));
+      const custom = [...document.querySelectorAll('.harness-template-menu button')].find(el => el.textContent === templateName);
+      await click(custom);
+      const customPrefilled = document.querySelector('.requirement-dialog textarea')?.value === '检查指定功能并记录结果。';
+      await click(document.querySelector('.requirement-dialog [aria-label="关闭"]'));
+      checks.chatCustomTemplate = { ok: beforeSave && customPrefilled };
+
+      await click(add);
+      await click([...document.querySelectorAll('.harness-add-popover button')].find(el => el.textContent === '模板'));
+      await click([...document.querySelectorAll('.harness-template-menu button')].find(el => el.textContent === '配置模板'));
+      await waitFor(() => document.querySelector('.settings-page-head h1')?.textContent === '提示词模板');
+      await click(button('自定义模板'));
+      const form = document.querySelector('.custom-template-list').closest('form');
+      const customName = form.querySelector('input'), customContent = form.querySelector('textarea');
+      await waitFor(() => !customName.disabled && saveButtonReady());
+      for (const [input, value] of [[customName, '设置测试模板'], [customContent, '在设置中维护的模板正文。']]) {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      await click(button('保存设置'));
+      await waitFor(() => document.querySelector('.settings-message')?.textContent.includes('自定义模板已保存'));
+      const templates = (await window.reqflow.getWorkspace()).state.customPromptTemplates;
+      checks.settingsCustomTemplate = { ok: templates.some(template => template.name === '设置测试模板' && template.content === '在设置中维护的模板正文。') };
+      await click(button('返回项目菜单'));
+      await waitFor(() => document.querySelector('.chat-mode-grid'));
     } finally {
       window.reqflow.aiRequirements = origReq;
       window.reqflow.getAIRequirementProgress = origProg;
@@ -1820,6 +1964,6 @@
     const dialog = document.querySelector('.requirement-dialog');
     checks.advancedLayout = { ok: dialog.scrollHeight <= dialog.clientHeight + 1 && buttons.every(el => el.getBoundingClientRect().bottom < innerHeight), images: 12, scrollHeight: dialog.scrollHeight, clientHeight: dialog.clientHeight };
   }
-  return { ok: Object.values(checks).every(check => check.ok) && controls === 2 && dragRegion === 'drag' && controlsDragRegion === 'no-drag', title: document.title, sidebarProjects, controls, dragRegion, controlsDragRegion, checks };
+  return { ok: Object.values(checks).every(check => check.ok) && controls === 3 && dragRegion === 'drag' && controlsDragRegion === 'no-drag', title: document.title, sidebarProjects, controls, dragRegion, controlsDragRegion, checks };
   } catch (error) { throw Error('COMPLETED:' + Object.keys(checks).join(',') + ' :: ' + (error && error.stack || error)); }
 })()

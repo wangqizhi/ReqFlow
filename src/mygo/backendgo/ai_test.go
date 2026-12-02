@@ -871,9 +871,12 @@ func TestAIRequirementPoolManageAndScheduleLock(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&payload)
-		tools := aiArray(payload["tools"])
-		if len(tools) != 2 {
-			t.Errorf("expected 2 tools when allowPoolMutations=true, got %d", len(tools))
+		tools := map[string]bool{}
+		for _, tool := range aiArray(payload["tools"]) {
+			tools[aiString(aiMap(aiMap(tool)["function"])["name"])] = true
+		}
+		if !tools[aiRequirementToolName] || !tools[aiPoolManageToolName] || !tools[aiCreateTemplateToolName] {
+			t.Errorf("chat-mode tools missing: %v", tools)
 		}
 		args, _ := json.Marshal(map[string]any{
 			"reply": "已检查两项需求状态。",

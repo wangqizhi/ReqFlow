@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -203,11 +204,7 @@ func requestAI(s AISettings, system, content string, trace func(AIRequestEvent),
 		}
 	}
 	if requestContext.requirements != nil && !requestContext.withoutTools {
-		toolDefs := []any{aiRequirementToolDefinition(anthropic)}
-		if requestContext.requirements.allowPoolManage {
-			toolDefs = append(toolDefs, aiPoolManageToolDefinition(anthropic))
-		}
-		payload["tools"] = toolDefs
+		payload["tools"] = requestContext.requirements.definitions(anthropic)
 	}
 	client := DesktopHTTPClient(60 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("AI 调用不允许重定向") }
@@ -532,12 +529,14 @@ const aiRequirementPoolManageSystem = `
 规则：
 1. 当用户明确要求直接新增、修改、删除或查询已有需求（例如按 REQ-xxx 编号、标题或描述指代 recentRequirements 中的条目）时，优先调用 manage_project_requirements，并在 reply 中明确注明涉及需求当前所处阶段（需求池 / 排期表 / 执行中 / 待验证 / 归档）。
 2. 仅处于「需求池」（editable=true）的需求允许修改或删除；处于「排期表 / 执行中 / 待验证 / 归档」的已排期之后需求不可通过聊天修改或删除，必须提示用户先在右侧 Flow 回退到需求池后再操作（仍可调用 manage_project_requirements 让系统展示锁定状态）。
-3. 删除需求需由用户在对话卡片中二次确认，不要声称已完成删除；仍在头脑风暴讨论中的新想法仍使用 edit_requirement_drafts 生成勾选列表供用户点击加入。`
+3. 删除需求需由用户在对话卡片中二次确认，不要声称已完成删除；仍在头脑风暴讨论中的新想法仍使用 edit_requirement_drafts 生成勾选列表供用户点击加入。
+4. 仅当用户明确要求保存可复用的提示词模板时，调用 create_prompt_template，填写名称和模板正文。模板由用户确认后保存。`
 
 const aiRequirementPoolManageFallback = `
 直接调整当前项目需求池时可返回：
 {"tool":"manage_project_requirements","arguments":{"reply":"已定位 REQ-360（当前状态：需求池），准备修改正文。","operations":[{"action":"update","ref":"REQ-360","body":"更新后的说明"}]}}
-operations 每项的 action 为 create、update、delete 或 inspect。`
+operations 每项的 action 为 create、update、delete 或 inspect。
+用户明确要求创建模板时可返回 {"tool":"create_prompt_template","arguments":{"name":"模板名称","content":"模板正文"}}。`
 
 func requirementChatImages(value any) ([]aiImage, error) {
 	const maxBytes = 5 * 1024 * 1024
@@ -689,10 +688,12 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 		return nil, err
 	}
 	allowPoolMutations := false
+	trackDiscussionUsage := false
 	if opts := aiMap(aiArg(args, 9)); opts != nil {
 		if allow, ok := opts["allowPoolMutations"].(bool); ok {
 			allowPoolMutations = allow
 		}
+		trackDiscussionUsage, _ = opts["trackDiscussionUsage"].(bool)
 		if profileID := strings.TrimSpace(aiString(opts["profileId"])); profileID != "" {
 			matched := false
 			for _, profile := range s.Profiles {
@@ -809,12 +810,8 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 		delete(contextMap, "earlierDiscussionExcerpts")
 		budgetPrompt := prompt
 		if requestContext.requirements != nil && !requestContext.withoutTools {
-			definition, _ := json.Marshal(aiRequirementToolDefinition(s.Format == "anthropic"))
+			definition, _ := json.Marshal(requestContext.requirements.definitions(s.Format == "anthropic"))
 			budgetPrompt += string(definition)
-			if allowPoolMutations {
-				poolDef, _ := json.Marshal(aiPoolManageToolDefinition(s.Format == "anthropic"))
-				budgetPrompt += string(poolDef)
-			}
 		}
 		payload, tokens, count, err := budgetChatHistory(contextMap, discussion, budgetPrompt, len(images), s.chatContextCapacity())
 		if err != nil {
@@ -858,7 +855,7 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	if len(tools.reasoning) > 0 {
 		result["reasoning"] = strings.Join(tools.reasoning, "\n\n")
 	}
-	if chat && result["items"] == nil && result["poolActions"] == nil && needsRequirementDraftPass(aiString(result["reply"]), discussion, drafts) {
+	if chat && result["items"] == nil && result["poolActions"] == nil && result["promptTemplate"] == nil && needsRequirementDraftPass(aiString(result["reply"]), discussion, drafts) {
 		// REQ-315：模型只追问未建候选时，自动补一轮整理，让第一版候选与追问同时出现。
 		draftContext := requestContext
 		draftContext.requirements, draftContext.withoutTools = nil, true
@@ -891,8 +888,14 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 			calls, _ := json.Marshal(tools.calls)
 			output += string(calls)
 		}
-		result["usage"] = usage.result(estimatedInput, output, elapsed, s.chatContextCapacity(), compressed)
-		result["model"] = aiChatModelInfo(s, usage.model)
+		reported := usage.result(estimatedInput, output, elapsed, s.chatContextCapacity(), compressed)
+		model := aiChatModelInfo(s, usage.model)
+		result["usage"], result["model"] = reported, model
+		if requestID := aiString(aiArg(args, 8)); trackDiscussionUsage && chatProgressID.MatchString(requestID) {
+			if err := b.saveDiscussionUsage(id, requestID, model, reported); err != nil {
+				log.Printf("保存聊天 Token 用量：%v", err)
+			}
+		}
 	}
 	result["ok"] = true
 	result["contextFiles"] = prepared.files

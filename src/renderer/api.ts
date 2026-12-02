@@ -29,6 +29,8 @@ export type StatsTokenUsage = {
   sessionId?: string;
 };
 export type StatsUsageByRun = Record<string, StatsTokenUsage[]>;
+export type StatsDiscussionUsage = StatsTokenUsage & { projectId: string; turnId: string; time: string; estimated?: boolean };
+export type StatsDiscussionUsageResult = { ok: true; turns: StatsDiscussionUsage[] } | { ok: false; error: string };
 export type StatsAntigravityUsageResult = { ok: true; usageByRun: StatsUsageByRun } | { ok: false; error: string };
 export type StatsLocalUsage = StatsTokenUsage & { projectId: string; client: string; sessionId: string; day: string };
 export type StatsLocalUsageResult = { ok: true; usageByRun: StatsUsageByRun; sessions: StatsLocalUsage[] } | { ok: false; error: string };
@@ -140,10 +142,10 @@ export interface ReqFlowBridge {
   openAIWorkspace?(id: string): Promise<{ ok: boolean; error?: string }>;
   closeAIWorkspace?(id: string): Promise<{ ok: boolean; error?: string }>;
   openAIWorkspacePool?(id: string, receipt: ChatSubmissionReceipt): Promise<{ ok: boolean; error?: string }>;
-  windowControl?(action: 'minimize' | 'close' | 'confirmClose' | 'confirmStopPublish'): Promise<void>;
+  windowControl?(action: 'minimize' | 'toggleMaximize' | 'isMaximized' | 'close' | 'confirmClose' | 'confirmStopPublish'): Promise<boolean | void>;
   readTerminalClipboard?(): Promise<{ ok: boolean; text?: string; error?: string }>;
   writeTerminalClipboard?(text: string): Promise<{ ok: boolean; error?: string }>;
-  aiRequirements?(project: string, mode: string, instruction: string, discussion: { role: string; content: string }[], images?: string[], imageTurn?: 'current' | 'previous', drafts?: (AIDraft & { id: string })[], contextToken?: string, requestId?: string, options?: { profileId?: string; model?: string; reasoningEffort?: string; allowPoolMutations?: boolean }): Promise<{ ok: boolean; canceled?: boolean; reply?: string; reasoning?: string; toolCalls?: AIRequirementToolCall[]; items?: (AIDraft & { id?: string })[] | null; poolActions?: ChatPoolAction[]; error?: string; sourceCounts?: ChatSourceCounts; usage?: ChatTurnUsage; model?: ChatModelInfo }>;
+  aiRequirements?(project: string, mode: string, instruction: string, discussion: { role: string; content: string }[], images?: string[], imageTurn?: 'current' | 'previous', drafts?: (AIDraft & { id: string })[], contextToken?: string, requestId?: string, options?: { profileId?: string; model?: string; reasoningEffort?: string; allowPoolMutations?: boolean; trackDiscussionUsage?: boolean }): Promise<{ ok: boolean; canceled?: boolean; reply?: string; reasoning?: string; toolCalls?: AIRequirementToolCall[]; items?: (AIDraft & { id?: string })[] | null; poolActions?: ChatPoolAction[]; promptTemplate?: { name: string; content: string }; error?: string; sourceCounts?: ChatSourceCounts; usage?: ChatTurnUsage; model?: ChatModelInfo }>;
   getAIRequirementProgress?(id: string): Promise<{ phase?: string; text?: string; reasoning?: string; reply?: string; startedAt?: number }>;
   cancelAIRequirements?(id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
   prepareAIRequirementContext?(project: string, sources: ChatSources): Promise<{ ok: boolean; token?: string; counts?: ChatSourceCounts; error?: string }>;
@@ -234,6 +236,7 @@ export interface ReqFlowBridge {
   /** 里程碑视图：读取项目目录最近的 Git 提交历史（只读）。仅桌面版提供。 */
   gitMilestones?(root: string, limit?: number): Promise<({ ok: true } & GitMilestoneInfo) | { ok: false; error: string }>;
   getAntigravityStatsUsage?(): Promise<StatsAntigravityUsageResult>;
+  getDiscussionStatsUsage?(): Promise<StatsDiscussionUsageResult>;
   getLocalStatsUsage?(since: string): Promise<StatsLocalUsageResult>;
   gitInit?(root: string): Promise<GitOpResult>;
   gitStage?(root: string, mode: 'stage' | 'unstage', paths: string[]): Promise<GitOpResult>;

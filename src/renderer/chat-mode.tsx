@@ -14,7 +14,7 @@ import { useAIChatSession } from './ai-chat-session';
 import { ChatFlowPanel } from './chat-flow-panel';
 import { isSSH } from './ssh-directory';
 import {
-  Check, CheckSquare, ChevronDown, ChevronRight, Cpu, FileText, Folder, History, ImageIcon,
+  BarChart, Check, CheckSquare, ChevronDown, ChevronRight, Cpu, FileText, Folder, History, ImageIcon,
   Layers, Plus, RefreshCw, Send, Settings, ShieldAlert, Square, Terminal, Trash, Wand, X
 } from './icons';
 import { renderMarkdown } from './markdown';
@@ -260,6 +260,8 @@ function normalizeProfiles(settings: AISettings | null): { list: AISettings[]; a
   return { list: [{ ...settings, id: fallbackId }], activeId: fallbackId };
 }
 
+export type ChatTerminalView = 'docked' | 'chat' | 'terminal';
+
 export interface ChatModeProps {
   project: Project;
   agentSession?: AgentSession;
@@ -269,9 +271,13 @@ export interface ChatModeProps {
   onUpdateItem(id: string, patch: ChatItemPatch): Promise<boolean>;
   onDeleteItem(id: string): Promise<boolean>;
   onOpenSettings(): void;
+  onOpenProjectSettings(): void;
   onOpenDetail(item: Item): void;
   onOpenEditModal(item: Item): void;
   onNewItem(): void;
+  templateActions: { id: string; label: string; run(): void }[];
+  onConfigureTemplates(): void;
+  onSavePromptTemplate(template: { name: string; content: string }): Promise<boolean>;
   onScheduleItems(ids: string[]): Promise<boolean> | void;
   onSubmitVerify(item: Item): void;
   onRevertItem(item: Item): void;
@@ -285,6 +291,9 @@ export interface ChatModeProps {
   publishStopping?: boolean;
   onPublish(): void;
   terminalSlot?: ReactNode;
+  terminalView: ChatTerminalView;
+  onSelectTerminalView(view: ChatTerminalView): void;
+  terminalPanelOpen: boolean;
   notify(text: string, kind?: 'ok' | 'err'): void;
 }
 
@@ -296,6 +305,37 @@ function getLiveStage(project: Project, item: Item, agentSession?: AgentSession)
     return { key: 'schedule' as const, label: '排期表', editable: false };
   }
   return { key: 'pool' as const, label: '需求池', editable: true };
+}
+
+function SubmittedChatRequirement({ item, number, onLocate }: { item: Pick<AIDraft, 'title' | 'body' | 'criteria' | 'type' | 'priority'>; number: string; onLocate(): void }) {
+  const [expanded, setExpanded] = useState(false);
+  const label = item.title.trim() || item.body.trim();
+  const criteria = item.criteria.filter(Boolean);
+  return <div className="chat-req-item submitted chat-submitted-requirement">
+    <div className="chat-submitted-line">
+      <strong className="chat-req-item-title" title={label}>{label}</strong>
+      <button type="button" className="btn sm chat-added-badge" title="定位到右侧 Flow" onClick={onLocate}><Check size={12} />已入池 {number}</button>
+      <button type="button" className="btn sm plain" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : '展开'}</button>
+    </div>
+    {expanded && <div className="chat-submitted-details">
+      <div className="chat-req-item-meta"><span className={`badge ${item.type}`}>{candidateKinds[item.type] || item.type}</span><span className="priority">{item.priority}</span></div>
+      <p className="chat-req-item-body">{item.body}</p>
+      {criteria.length > 0 && <ul>{criteria.map((entry, index) => <li key={index}>{entry}</li>)}</ul>}
+    </div>}
+  </div>;
+}
+
+function ChatPromptTemplateCard({ template, onSave }: { template: NonNullable<Message['promptTemplate']>; onSave(): Promise<void> }) {
+  const [saving, setSaving] = useState(false);
+  return <div className="chat-prompt-template">
+    <div className="chat-req-checklist-head"><strong><FileText size={14} />{template.name}</strong>
+      {template.saved ? <span className="muted">模板已保存</span> : <button type="button" className="btn sm" disabled={saving} onClick={async () => {
+        setSaving(true);
+        try { await onSave(); } finally { setSaving(false); }
+      }}>{saving ? '保存中…' : '保存为模板'}</button>}
+    </div>
+    <pre>{template.content}</pre>
+  </div>;
 }
 
 function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(): void }) {
@@ -394,10 +434,11 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
 
 function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
-  onOpenSettings, onOpenDetail, onOpenEditModal, onNewItem, onScheduleItems, onSubmitVerify,
+  onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onNewItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
   onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
-  publishScript, publishing, publishStopping, onPublish, terminalSlot, notify
+  publishScript, publishing, publishStopping, onPublish, terminalSlot, terminalView, onSelectTerminalView, terminalPanelOpen, notify
 }: ChatModeProps) {
+  const terminalExpanded = terminalView === 'terminal';
   const { draft, sources, setSources, ready, warning, edit, persist, flush } = useAIChatSession(project.id);
   const { input, images, messages, drafts, outgoing } = draft;
 
@@ -405,7 +446,9 @@ function ChatModeSession({
   const [selectedProfileId, setSelectedProfileId] = useState<string>(() => {
     try { return localStorage.getItem(PROFILE_STORAGE_KEY) || ''; } catch { return ''; }
   });
-  const [openPopover, setOpenPopover] = useState<'model' | 'tokens' | null>(null);
+  const [openPopover, setOpenPopover] = useState<'model' | 'tokens' | 'add' | null>(null);
+  const [showTemplateMenu, setShowTemplateMenu] = useState(false);
+  useEffect(() => { if (openPopover !== 'add') setShowTemplateMenu(false); }, [openPopover]);
   const [showHistory, setShowHistory] = useState(false);
 
   // REQ-367/374：@ 项目文件搜索与 / 斜杠命令补全（/history /new）
@@ -729,18 +772,18 @@ function ChatModeSession({
   }, [requestId]);
 
   useLayoutEffect(() => {
-    if (historyRef.current && followRef.current) {
+    if (!terminalExpanded && historyRef.current && followRef.current) {
       historyRef.current.scrollTop = historyRef.current.scrollHeight;
     }
-  }, [messages.length, sending, progress.reasoning, progress.reply]);
+  }, [messages.length, sending, progress.reasoning, progress.reply, terminalExpanded]);
 
   // 输入框自适应高度
   useLayoutEffect(() => {
     const el = composerRef.current;
-    if (!el) return;
+    if (!el || terminalExpanded) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(168, Math.max(44, el.scrollHeight))}px`;
-  }, [input]);
+  }, [input, terminalExpanded]);
 
   function scrollToLatest() {
     followRef.current = true;
@@ -872,6 +915,7 @@ function ChatModeSession({
           reasoningEffort: effectiveProfile.reasoningEffort,
         } : {}),
         allowPoolMutations: true,
+        trackDiscussionUsage: true,
       };
 
       const call = (ctxToken: string) => bridge.aiRequirements!(
@@ -1055,6 +1099,7 @@ function ChatModeSession({
             toolCalls: response.toolCalls,
             changes,
             poolActions: resolvedPoolActions.length ? resolvedPoolActions : undefined,
+            promptTemplate: response.promptTemplate ? { id, ...response.promptTemplate } : undefined,
             sourceCounts: response.sourceCounts,
             model: response.model,
             time: replyTime,
@@ -1366,6 +1411,22 @@ function ChatModeSession({
       style={{ gridTemplateColumns: flowCollapsed ? 'minmax(0, 1fr) 6px' : `minmax(0, 1fr) 6px ${flowWidth}px` }}
     >
       <section className="chat-pane" aria-label="AI 需求聊天区">
+        {terminalPanelOpen && <div className="chat-pane-tabs" role="tablist" aria-label="聊天区视图">
+          {([['chat', '聊天'], ['terminal', '终端']] as const).map(([view, label]) => {
+            const selected = terminalExpanded === (view === 'terminal');
+            return <button key={view} type="button" className="terminal-tab" role="tab" id={`chat-view-tab-${view}`}
+              aria-selected={selected} aria-controls={`chat-view-panel-${view}`} tabIndex={selected ? 0 : -1}
+              onClick={() => onSelectTerminalView(view)} onKeyDown={event => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                event.preventDefault();
+                const next = event.key === 'Home' ? 'chat' : event.key === 'End' ? 'terminal' : view === 'chat' ? 'terminal' : 'chat';
+                onSelectTerminalView(next);
+                document.getElementById(`chat-view-tab-${next}`)?.focus();
+              }}>{label}</button>;
+          })}
+        </div>}
+        <div className="chat-pane-content" id="chat-view-panel-chat" role={terminalPanelOpen ? 'tabpanel' : undefined}
+          aria-labelledby={terminalPanelOpen ? 'chat-view-tab-chat' : undefined} hidden={terminalExpanded}>
         {showHistory ? (
           <ChatHistoryDrawer projectId={project.id} onClose={() => setShowHistory(false)} />
         ) : (
@@ -1378,6 +1439,7 @@ function ChatModeSession({
               tabIndex={0}
               onScroll={e => {
                 const list = e.currentTarget;
+                if (!list.clientHeight) return;
                 followRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
                 setAway(!followRef.current);
               }}
@@ -1512,6 +1574,9 @@ function ChatModeSession({
                             const stageLabel = liveStage?.label || act.stageLabel || (act.action === 'create' ? '需求池' : '未知');
                             const running = submittingIds.has(actionId);
                             const isBlocked = act.state === 'blocked' || act.blocked || act.allowed === false;
+                            if (act.action === 'create' && act.state === 'applied' && act.draft && act.resultId && act.resultNumber) {
+                              return <SubmittedChatRequirement key={actionId} item={act.draft} number={act.resultNumber} onLocate={() => setHighlightItemId(act.resultId)} />;
+                            }
                             return (
                               <div key={actionId} className={`chat-pool-action-card state-${act.state || 'pending'}${isBlocked ? ' is-blocked' : ''}`}>
                                 <div className="chat-pool-action-top">
@@ -1623,6 +1688,14 @@ function ChatModeSession({
                       </div>
                     )}
 
+                    {message.promptTemplate && <ChatPromptTemplateCard template={message.promptTemplate} onSave={async () => {
+                      const template = message.promptTemplate!;
+                      if (!await onSavePromptTemplate({ name: template.name, content: template.content })) return;
+                      edit(current => ({ messages: current.messages.map(entry => entry.promptTemplate?.id === template.id
+                        ? { ...entry, promptTemplate: { ...template, saved: true } } : entry) }));
+                      void flush().catch(error => setError((error as Error).message));
+                    }} />}
+
                     {(() => {
                       const mentionedNumbers = Array.from(new Set((message.content || '').match(REQ_NUMBER_RE)?.map(n => n.toUpperCase()) || []));
                       const actionNums = new Set((message.poolActions || []).map(a => (a.resultNumber || a.number || '').toUpperCase()));
@@ -1686,16 +1759,17 @@ function ChatModeSession({
 
                         <div className="chat-req-checklist-items">
                           {uniqueChanges.map(({ id, action, item, receipt }) => {
-                            const checked = !receipt && checkedMap[id] !== false;
+                            if (receipt) return <SubmittedChatRequirement key={id} item={item} number={receipt.number} onLocate={() => setHighlightItemId(receipt.id)} />;
+                            const checked = checkedMap[id] !== false;
                             const isSubmitting = submittingIds.has(id);
                             return (
-                              <div key={id} className={`chat-req-item${receipt ? ' submitted' : checked ? ' selected' : ''}`}>
+                              <div key={id} className={`chat-req-item${checked ? ' selected' : ''}`}>
                                 <div className="chat-req-item-main">
                                   <input
                                     type="checkbox"
                                     aria-label={`勾选需求：${item.title || item.body.slice(0, 30)}`}
-                                    checked={!!receipt || checked}
-                                    disabled={!!receipt || isSubmitting}
+                                    checked={checked}
+                                    disabled={isSubmitting}
                                     onChange={e => setCheckedMap(prev => ({ ...prev, [id]: e.target.checked }))}
                                   />
                                   <div className="chat-req-item-content">
@@ -1717,16 +1791,6 @@ function ChatModeSession({
                                   </div>
                                 </div>
                                 <div className="chat-req-item-cta">
-                                  {receipt ? (
-                                    <button
-                                      type="button"
-                                      className="btn sm chat-added-badge"
-                                      title="已在右侧 Flow 需求池中，点击高亮定位"
-                                      onClick={() => setHighlightItemId(receipt.id)}
-                                    >
-                                      <Check size={12} />已入池 {receipt.number}
-                                    </button>
-                                  ) : (
                                     <button
                                       type="button"
                                       className="btn sm"
@@ -1735,7 +1799,6 @@ function ChatModeSession({
                                     >
                                       <Plus size={12} />{isSubmitting ? '加入中…' : '加入需求池'}
                                     </button>
-                                  )}
                                 </div>
                               </div>
                             );
@@ -2084,16 +2147,6 @@ function ChatModeSession({
                       disabled={readingImages}
                       onChange={e => { void addImages(Array.from(e.target.files || [])); e.target.value = ''; }}
                     />
-                    <button
-                      type="button"
-                      className="icon-btn harness-icon"
-                      aria-label="插入图片"
-                      title="插入或粘贴图片（最多 4 张、5 MB）"
-                      disabled={readingImages}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      <ImageIcon size={15} />
-                    </button>
 
                     {unsubmittedCandidates.length > 0 && (
                       <button
@@ -2113,6 +2166,7 @@ function ChatModeSession({
                       type="button"
                       data-popover-trigger="tokens"
                       className={`harness-metrics${openPopover === 'tokens' ? ' on' : ''}`}
+                      aria-label="查看 Token 与 TPM 详情"
                       aria-expanded={openPopover === 'tokens'}
                       title={`累计输入 ${(usage?.inputTokens ?? 0).toLocaleString()} · 累计输出 ${(usage?.outputTokens ?? 0).toLocaleString()} · TPM ${displayTpm > 0 ? Math.round(displayTpm).toLocaleString() : '—'} · 上下文 ${contextPercent.toFixed(1)}%`}
                       onClick={() => setOpenPopover(v => v === 'tokens' ? null : 'tokens')}
@@ -2122,6 +2176,7 @@ function ChatModeSession({
                       <span>出 {formatCompactNumber(usage?.outputTokens ?? 0)}</span>
                       <span className="sep">·</span>
                       <span>TPM {displayTpm > 0 ? formatCompactNumber(displayTpm) : '—'}</span>
+                      <BarChart size={14} className="harness-metrics-compact" />
                     </button>
 
                     {sending ? (
@@ -2129,20 +2184,22 @@ function ChatModeSession({
                         <button
                           type="button"
                           className="btn sm harness-stop"
+                          aria-label={stopping ? '中断中' : '中断当前回复'}
                           disabled={stopping}
                           onClick={handleStop}
                           title="中断当前回复"
                         >
-                          <Square size={12} />{stopping ? '中断中' : '中断'}
+                          <Square size={12} /><span>{stopping ? '中断中' : '中断'}</span>
                         </button>
                         {hasMessage && (
                           <button
                             type="submit"
                             className="btn sm primary"
+                            aria-label="插话"
                             disabled={stopping || readingImages}
                             title="中断当前回复并立即发送插话"
                           >
-                            <Send size={13} />插话
+                            <Send size={13} /><span>插话</span>
                           </button>
                         )}
                       </div>
@@ -2150,18 +2207,35 @@ function ChatModeSession({
                       <button
                         type="submit"
                         className="btn sm primary"
+                        aria-label="发送"
                         disabled={!ready || readingImages || !hasMessage || !bridge.aiRequirements}
                       >
-                        <Send size={13} />发送
+                        <Send size={13} /><span>发送</span>
                       </button>
                     )}
+                    <div className="harness-add-anchor">
+                      <button type="button" className="icon-btn harness-icon" data-popover-trigger="add" aria-label="添加" title="添加" aria-expanded={openPopover === 'add'}
+                        onClick={() => setOpenPopover(value => value === 'add' ? null : 'add')}><Plus size={16} /></button>
+                      {openPopover === 'add' && <div ref={popoverPanelRef} className="harness-popover harness-add-popover" role="group" aria-label="添加操作">
+                        <button type="button" className="btn plain" disabled={readingImages} onClick={() => { fileInputRef.current?.click(); setOpenPopover(null); }}><ImageIcon size={15} />添加图片</button>
+                        <button type="button" className="btn plain" onClick={() => { setOpenPopover(null); onNewItem(); }}><Plus size={15} />新增需求</button>
+                        <button type="button" className="btn plain" aria-expanded={showTemplateMenu} onClick={() => setShowTemplateMenu(value => !value)}><FileText size={15} />模板<ChevronDown size={13} /></button>
+                        {showTemplateMenu && <div className="harness-template-menu" role="group" aria-label="模板">
+                          {templateActions.map(({ id, label, run }) => <button type="button" key={id} className="btn plain" title={label} onClick={() => { setOpenPopover(null); run(); }}>{label}</button>)}
+                          <button type="button" className="btn plain" onClick={() => { setOpenPopover(null); onConfigureTemplates(); }}><Settings size={14} />配置模板</button>
+                        </div>}
+                      </div>}
+                    </div>
                   </div>
                 </div>
               </form>
             </div>
           </>
         )}
-        {terminalSlot && <div className="chat-terminal-host">{terminalSlot}</div>}
+        </div>
+        {terminalSlot && <div className={`chat-terminal-host${terminalExpanded ? ' expanded' : ''}`} id="chat-view-panel-terminal"
+          role={terminalExpanded ? 'tabpanel' : undefined} aria-labelledby={terminalExpanded ? 'chat-view-tab-terminal' : undefined}
+          hidden={terminalView === 'chat'}>{terminalSlot}</div>}
       </section>
 
       <div
@@ -2193,7 +2267,7 @@ function ChatModeSession({
           busy={busy}
           highlightItemId={highlightItemId}
           onClearHighlight={() => setHighlightItemId(undefined)}
-          onNewItem={onNewItem}
+          onOpenProjectSettings={onOpenProjectSettings}
           onOpenDetail={onOpenDetail}
           onOpenEditModal={onOpenEditModal}
           onScheduleItems={onScheduleItems}

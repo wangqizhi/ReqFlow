@@ -419,7 +419,7 @@ export function StatsPanel({ workspace }: { workspace?: Workspace | null }) {
           <h4>项目筛选{currentName ? ` · ${currentName}` : ''}</h4>
           {projectTags}
         </div>
-        <TokenUsage projects={projects} days={range} projectId={projectId} today={today} includeLocal={includeLocalUsage} onIncludeLocalChange={setIncludeLocalUsage} loadAntigravityUsage={bridge.getAntigravityStatsUsage} loadLocalUsage={bridge.getLocalStatsUsage} />
+        <TokenUsage projects={projects} days={range} projectId={projectId} today={today} includeLocal={includeLocalUsage} onIncludeLocalChange={setIncludeLocalUsage} loadAntigravityUsage={bridge.getAntigravityStatsUsage} loadDiscussionUsage={bridge.getDiscussionStatsUsage} loadLocalUsage={bridge.getLocalStatsUsage} />
       </>}
       {activeTab === 'details' && (
         <div className="stats-chart-block">

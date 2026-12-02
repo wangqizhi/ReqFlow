@@ -6,7 +6,7 @@ import { VerificationVersions } from './verification-versions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_BASELINE_TEMPLATE, DEFAULT_DELIVERY, DEFAULT_PUBLISH_TEMPLATE, DEFAULT_CONTEXT_RULES_LIMIT, MIN_CONTEXT_RULES_LIMIT, MAX_CONTEXT_RULES_LIMIT, buildPrompt, requirementSettings, unresolvedFailures, pendingCommitItems, compareArchivedItems, mutationProjectIds, projectConcurrencyToken,
-  scheduledBatch, activeAIExecution, type Item, type Project, type Workspace
+  scheduledBatch, activeAIExecution, type CustomPromptTemplate, type Item, type Project, type Workspace
 } from '../core/domain';
 import { bridge, type PublishSession, type ServerAgentEntry } from './api';
 import { publishProject } from './publish';
@@ -21,7 +21,7 @@ import { ProjectBrowser } from './browser';
 import { SettingsPage, settingsTabs, type SettingsPageHandle } from './settings';
 import { GuidanceField, FileMentionTextarea } from './guide-fields';
 import { AIRequirements } from './ai-requirements';
-import { ChatMode, type ChatItemPatch } from './chat-mode';
+import { ChatMode, type ChatItemPatch, type ChatTerminalView } from './chat-mode';
 import type { AIDraft } from '../core/ai';
 import type { ChatCandidateItem, ChatSubmissionReceipt } from '../core/ai-chat';
 import { ProjectCreate } from './project-create';
@@ -61,6 +61,8 @@ const LAST_PROJECT_KEY = 'reqflow-last-project';
 const SIDEBAR_VIEW_KEY = 'reqflow-sidebar-project-view';
 // REQ-334：最近项目只按「新建需求」与「完成验证」排序，点击切换项目不再改变顺序
 const RECENT_EVENTS = new Set(['创建', '验证通过', '验证失败']);
+type ProjectCommand = 'cli' | 'run' | 'publish';
+const projectCommandNames: Record<ProjectCommand, string> = { cli: '在 CLI 中打开', run: '运行', publish: '发布' };
 
 function projectRecentTime(pr: Project): number {
   let latest = 0;
@@ -164,6 +166,30 @@ export default function App() {
     if (mode === 'FLOW' || mode === 'CHAT') mainModeRef.current = mode;
   }, [mode]);
   const [deleting, setDeleting] = useState<Project | null>(null);
+  const [projectMenu, setProjectMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [projectCommand, setProjectCommand] = useState<{ id: string; action: ProjectCommand } | null>(null);
+  const [projectCommandBusy, setProjectCommandBusy] = useState(false);
+  const projectMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!projectMenu) return;
+    projectMenuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    const dismiss = (event: PointerEvent) => { if (!projectMenuRef.current?.contains(event.target as Node)) setProjectMenu(null); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setProjectMenu(null);
+      document.querySelector<HTMLElement>(`.side-project[data-project-id="${CSS.escape(projectMenu.id)}"]`)?.focus();
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => { document.removeEventListener('pointerdown', dismiss, true); document.removeEventListener('keydown', onKey, true); };
+  }, [projectMenu]);
+  useEffect(() => {
+    if (!projectCommand || projectCommandBusy) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setProjectCommand(null); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [projectCommand, projectCommandBusy]);
   const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string } | null>(null); // REQ-111 文件夹删除确认
   const [targetProject, setTargetProject] = useState('');
   const [browserOpen, setBrowserOpen] = useState(false);
@@ -218,6 +244,7 @@ export default function App() {
     return () => window.removeEventListener('reqflow-stop-publish-for-close', stop);
   }, []);
   const [terminalTabs, setTerminalTabs] = useState<Record<string, string>>({});
+  const [chatTerminalViews, setChatTerminalViews] = useState<Record<string, ChatTerminalView>>({});
   const [shellSessions, setShellSessions] = useState<Record<string, { runId: string; open: boolean; done: boolean }>>({});
   const [detachedTerminals, setDetachedTerminals] = useState<Record<string, boolean>>({});
   const publishingIds = useRef(new Set<string>());
@@ -365,6 +392,7 @@ export default function App() {
   function switchProject(id: string) {
     setMode(current => current === 'CHAT' ? 'CHAT' : 'FLOW');
     setAssignModal(null);
+    setProjectMenu(null);
     setNewMenu(false);
     setBackgroundEditing(false);
     setPid(id); setSelected([]); setBatchId(''); setQuery(''); setTabState(savedTab(id));
@@ -713,13 +741,13 @@ export default function App() {
     bodyInput.current?.focus();
   }
 
-  function edit(i?: Item) {
+  function edit(i?: Item, template?: CustomPromptTemplate) {
     dirtyRef.current = false;
     clearTimeout(autoRef.current);
     setEditing(i || null);
     setForm(i
       ? { ...i, ...requirementSettings(p!, i), criteria: i.criteria.join('\n'), failureNotes: Object.fromEntries(unresolvedFailures(i).map(f => [f.time, f.note])) }
-      : p!.requirementDraft || defaultRequirementForm());
+      : template ? { ...defaultRequirementForm(), title: template.name, body: template.content } : p!.requirementDraft || defaultRequirementForm());
     setAdvanced(false); setNewMenu(false);
     setModal('item');
   }
@@ -758,17 +786,18 @@ export default function App() {
   }
 
   // 执行发布脚本（REQ-070）：运行项目目录下的 publish 脚本，完成后弹窗展示输出（含产物位置）
-  async function runPublish() {
-    if (!p?.dir || !publishScript || publishingIds.current.has(p.id)) return;
+  async function runPublish(project = p, script = publishScript) {
+    if (!project?.dir || !script || publishingIds.current.has(project.id)) return;
     if (!bridge.runPublish) { notify('发布仅桌面版支持（浏览器预览无本地脚本访问）', 'err'); return; }
     setPublishConfirm(false);
-    const project = p, script = publishScript;
     const controller = new AbortController();
     publishControllers.current.set(project.id, controller);
     publishingIds.current.add(project.id);
     const update = (patch: Partial<typeof publishStates[string]>) => setPublishStates(states => ({ ...states, [project.id]: { ...(states[project.id] || { running: false, step: '', result: null, startedAt: 0 }), ...patch, revision: (states[project.id]?.revision || 0) + 1 } }));
     const terminalRunId = crypto.randomUUID();
-    const wasOpen = !!terminalRunId && (!!shellSessions[project.id]?.open || (!!agentSessions[project.id]?.open && !agentTerminalDetached) || (!!terminalSession?.terminalOpen && !terminalDetached) || aiConsoleState.open);
+    const previousAgent = agentSessions[project.id], previousPublish = publishStates[project.id];
+    const wasOpen = !!shellSessions[project.id]?.open || (!!previousAgent?.open && !agentDetached[previousAgent.runId]) ||
+      (!!previousPublish?.terminalOpen && !detachedTerminals[previousPublish.terminalRunId || '']) || (project.id === p?.id && aiConsoleState.open);
     if (terminalRunId && wasOpen) setTerminalTabs(tabs => ({ ...tabs, [project.id]: 'publish' }));
     update({ running: true, idle: false, step: '', result: null, resultDismissed: false, startedAt: Date.now(), endedAt: undefined, terminalRunId, terminalOpen: wasOpen, terminalProject: project.name, canStop: false, stopping: false });
     try {
@@ -829,6 +858,7 @@ export default function App() {
         return { ...sessions, [projectId]: { runId: result.runId!, open: true, items: ids, versions, agent: actual, startedAt: previous?.runId === result.runId ? previous.startedAt : Date.now() } };
       });
       setTerminalTabs(tabs => ({ ...tabs, [projectId]: 'agent' }));
+      setChatTerminalViews(views => views[projectId] === 'chat' ? { ...views, [projectId]: 'docked' } : views);
       setCompleteConfirm(null);
       setAssignModal(null);
       setTab('executing');
@@ -838,10 +868,10 @@ export default function App() {
   }
 
   // 运行验证源（REQ-077）：按钮移到顶部「浏览项目 / 发布」旁，仅项目配置了验证源时出现
-  async function runVerifySource() {
-    if (!p?.verifySource) return;
+  async function runVerifySource(project = p) {
+    if (!project?.verifySource) return;
     if (!bridge.openVerifySource) { notify('运行验证源仅桌面版支持', 'err'); return; }
-    const r = await bridge.openVerifySource(p.verifySource);
+    const r = await bridge.openVerifySource(project.verifySource);
     if (!r.ok) notify(r.error || '打开验证源失败', 'err');
   }
 
@@ -1045,7 +1075,32 @@ export default function App() {
   const shownItems = tab === 'archived'
     ? visible.filter(i => (!archiveDate || archivedDate(i) === archiveDate) && (!archiveBatch || archiveBatch.items.some((old) => old.id === i.id)))
     : visible;
-  const windowControls = () => <div className="window-controls"><button aria-label="最小化" onClick={() => void bridge.windowControl?.('minimize')}><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 8h10" stroke="currentColor" /></svg></button><button className="window-close" aria-label="关闭窗口" onClick={() => void bridge.windowControl?.('close')}><X size={16} /></button></div>;
+  const [windowMaximized, setWindowMaximized] = useState(false);
+  useEffect(() => {
+    if (!bridge.windowControl) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const sync = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        void bridge.windowControl!('isMaximized').then(value => setWindowMaximized(value === true)).catch(() => {});
+      }, 80);
+    };
+    sync();
+    window.addEventListener('resize', sync);
+    return () => { window.removeEventListener('resize', sync); clearTimeout(timer); };
+  }, []);
+  const maximizeLabel = windowMaximized ? '还原窗口' : '最大化窗口';
+  const windowControls = () => <div className="window-controls">
+    <button aria-label="最小化" onClick={() => void bridge.windowControl?.('minimize')}><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 8h10" stroke="currentColor" /></svg></button>
+    <button aria-label={maximizeLabel} title={maximizeLabel} onClick={() => {
+      void bridge.windowControl?.('toggleMaximize').then(value => setWindowMaximized(value === true)).catch(e => notify(e.message, 'err'));
+    }}>
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+        {windowMaximized ? <path d="M6.5 5.5v-2h7v7h-2m-8-5h8v8h-8z" /> : <rect x="3.5" y="3.5" width="9" height="9" />}
+      </svg>
+    </button>
+    <button className="window-close" aria-label="关闭窗口" onClick={() => void bridge.windowControl?.('close')}><X size={16} /></button>
+  </div>;
   const windowBar = bridge.windowControl ? <div className="window-bar">{windowControls()}</div> : null;
   const batch = p?.batches.find((b) => b.id === batchId) || p?.batches.find((b) => b.mode === 'develop');
   const stale = !!batch && !!p && (
@@ -1058,7 +1113,7 @@ export default function App() {
     if (!binding || !p) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || mode === 'SETTINGS') return;
-      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || completeConfirm || assignModal || publishConfirm || dirConfirm || bulkConfirm || releaseItem || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
+      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || projectCommand || projectMenu || completeConfirm || assignModal || publishConfirm || dirConfirm || bulkConfirm || releaseItem || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('.xterm, [data-shortcut-capture="true"]')) return;
       if (!matchesShortcut(e, binding)) return;
@@ -1069,7 +1124,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, completeConfirm, assignModal, publishConfirm, dirConfirm, bulkConfirm, releaseItem, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
+  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, projectCommand, projectMenu, completeConfirm, assignModal, publishConfirm, dirConfirm, bulkConfirm, releaseItem, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
   // REQ-333：修改项目引导词或源内容变化后，一键重新排期覆盖当前排期表中的待开发需求（排除已归档与执行中）
   const rescheduleTargets = useMemo(() => {
     if (!stale || !p) return [];
@@ -1262,7 +1317,20 @@ export default function App() {
               data-project-id={pr.id}
               className={'side-project' + (showFolder ? ' recent-mode' : '') + (p?.id === pr.id ? ' active' : '')}
               onClick={() => switchProject(pr.id)}
-              onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); switchProject(pr.id); } }}
+              onContextMenu={event => {
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                setProjectMenu({ id: pr.id, x: event.clientX || rect.left + 12, y: event.clientY || rect.bottom });
+              }}
+              onKeyDown={event => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); switchProject(pr.id); }
+                if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                  event.preventDefault();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setProjectMenu({ id: pr.id, x: rect.left + 12, y: rect.bottom });
+                }
+              }}
               title={showFolder ? `${pr.name} · 分组：${folderName}` : pr.name}>
               {isSSH(pr.dir) ? <Server size={16} /> : <Layers size={16} />}
               {showFolder ? (
@@ -1328,6 +1396,7 @@ export default function App() {
   function minimizeTerminals() {
     aiConsole.setOpen(false);
     if (!p) return;
+    setChatTerminalViews(views => ({ ...views, [p.id]: 'docked' }));
     setShellSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], open: false } } : s);
     setAgentSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], open: false } } : s);
     setTerminalOpen(p.id, false);
@@ -1373,19 +1442,52 @@ export default function App() {
     notify('请先在「验证与发布」中配置发布脚本');
   };
 
+  const menuProject = data.projects.find(project => project.id === projectMenu?.id);
+  const commandProject = data.projects.find(project => project.id === projectCommand?.id);
+  async function handleProjectCommand() {
+    if (!projectCommand || !commandProject || projectCommandBusy) return;
+    const target = commandProject;
+    setProjectCommandBusy(true);
+    try {
+      if (projectCommand.action === 'cli') {
+        const result = await bridge.openProjectTerminal?.(target.id);
+        if (!result?.ok) throw Error(result?.error || '打开终端失败');
+      } else if (projectCommand.action === 'run') {
+        await runVerifySource(target);
+      } else {
+        if (!target.dir || publishingIds.current.has(target.id)) throw Error('该项目无法启动发布');
+        const script = target.publishScript ?? (await bridge.detectPublish?.(target.dir))?.script;
+        if (!script) throw Error('请先在该项目「验证与发布」中配置发布脚本');
+        if (target.id !== p?.id) switchProject(target.id);
+        void runPublish(target, script);
+      }
+      setProjectCommand(null);
+    } catch (error) { notify((error as Error).message, 'err'); }
+    finally { setProjectCommandBusy(false); }
+  }
+
   const hasTerminalDock = (projectTerminals && !!p) || aiTabOpen || (!projectTerminals && aiTabVisible && !terminalPanelOpen);
   const chatTerminalThemed = mode === 'CHAT';
+  const chatTerminalView = terminalPanelOpen && p ? chatTerminalViews[p.id] || 'docked' : 'docked';
+  const selectChatTerminalView = (view: ChatTerminalView) => {
+    if (p) setChatTerminalViews(views => ({ ...views, [p.id]: view }));
+  };
+  const chatTerminalLayout = chatTerminalThemed ? {
+    expanded: chatTerminalView === 'terminal',
+    onToggle: () => selectChatTerminalView(chatTerminalView === 'terminal' ? 'docked' : 'terminal'),
+  } : undefined;
+  const terminalGPUEnabled = (tab: string) => chatTerminalThemed && chatTerminalView !== 'chat' && activeTerminalTab === tab;
   const terminalDock = hasTerminalDock ? <>
       {projectTerminals && p && <>
-        {shellSession?.open && <div className="terminal-tab-panel" role="tabpanel" aria-label="PowerShell" style={{ display: activeTerminalTab === 'shell' ? undefined : 'none' }}><AgentTerminal chatThemed={chatTerminalThemed} tabs={terminalTabBar} key={shellSession.runId} runId={shellSession.runId} project={p.name} agent="PowerShell" onClose={minimizeTerminals} onState={v => setShellSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], done: v.done } } : s)} /></div>}
-        {(previousAgents[p.id] || []).map(session => <div key={session.runId} className="terminal-tab-panel" role="tabpanel" aria-label={agentName(session.agent) + ' 历史会话'} style={{ display: agentSession?.open && activeTerminalTab === session.runId ? undefined : 'none' }}><AgentTerminal chatThemed={chatTerminalThemed} tabs={terminalTabBar} runId={session.runId} project={p.name} agent={agentName(session.agent)} onClose={minimizeTerminals} /></div>)}
+        {shellSession?.open && <div className="terminal-tab-panel" role="tabpanel" aria-label="PowerShell" style={{ display: activeTerminalTab === 'shell' ? undefined : 'none' }}><AgentTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={terminalGPUEnabled('shell')} tabs={terminalTabBar} key={shellSession.runId} runId={shellSession.runId} project={p.name} agent="PowerShell" onClose={minimizeTerminals} onState={v => setShellSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], done: v.done } } : s)} /></div>}
+        {(previousAgents[p.id] || []).map(session => <div key={session.runId} className="terminal-tab-panel" role="tabpanel" aria-label={agentName(session.agent) + ' 历史会话'} style={{ display: agentSession?.open && activeTerminalTab === session.runId ? undefined : 'none' }}><AgentTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={!!agentSession?.open && terminalGPUEnabled(session.runId)} tabs={terminalTabBar} runId={session.runId} project={p.name} agent={agentName(session.agent)} onClose={minimizeTerminals} /></div>)}
         {agentSession?.open && !agentTerminalDetached && <div className="terminal-tab-panel" role="tabpanel" aria-label={agentName(agentSession.agent)} style={{ display: agentSession.open && activeTerminalTab === 'agent' ? undefined : 'none' }}>
-          <AgentTerminal chatThemed={chatTerminalThemed} tabs={terminalTabBar} key={agentSession.runId} runId={agentSession.runId} project={p.name} agent={agentName(agentSession.agent)} onDetach={bridge.openAgentTerminal ? detachAgentTerminal : undefined}
+          <AgentTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={terminalGPUEnabled('agent')} tabs={terminalTabBar} key={agentSession.runId} runId={agentSession.runId} project={p.name} agent={agentName(agentSession.agent)} onDetach={bridge.openAgentTerminal ? detachAgentTerminal : undefined}
             onClose={minimizeTerminals}
             onState={state => setAgentSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], needsInput: state.needsInput, done: state.done } } : s)} />
         </div>}
         {publishTabVisible && terminalSession?.terminalRunId && terminalSession.terminalOpen && <div className="terminal-tab-panel" role="tabpanel" aria-label="发布" style={{ display: terminalSession.terminalOpen && activeTerminalTab === 'publish' ? undefined : 'none' }}>
-          <PublishTerminal chatThemed={chatTerminalThemed} tabs={terminalTabBar} key={terminalSession.terminalRunId} runId={terminalSession.terminalRunId} project={p.name} session={terminalSession} onDetach={bridge.openPublishTerminal ? detachTerminal : undefined} onClose={minimizeTerminals} />
+          <PublishTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={terminalGPUEnabled('publish')} tabs={terminalTabBar} key={terminalSession.terminalRunId} runId={terminalSession.terminalRunId} project={p.name} session={terminalSession} onDetach={bridge.openPublishTerminal ? detachTerminal : undefined} onClose={minimizeTerminals} />
         </div>}
         {/* REQ-243/258：所有终端收起时只保留底部一行信息栏；PowerShell 与发布终端合并为一个「终端」按钮，默认展开 PowerShell */}
         {!terminalPanelOpen && <div className="terminal-collapsed-bar" role="toolbar" aria-label="终端">
@@ -1403,6 +1505,41 @@ export default function App() {
   return (
     <div className={"app" + (bridge.windowControl ? " desktop-app" : "") + (mode === 'CHAT' ? " chat-shell" : "")}>
       {toast && <div className={'toast ' + toast.kind}>{toast.text}</div>}
+      {projectMenu && menuProject && <div ref={projectMenuRef} className="sidebar-project-menu" role="group" aria-label={`${menuProject.name} 的项目操作`}
+        style={{ left: Math.max(8, Math.min(projectMenu.x, innerWidth - 200)), top: Math.max(8, Math.min(projectMenu.y, innerHeight - 230)) }}
+        onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setProjectMenu(null); }}>
+        <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectDir} onClick={async () => {
+          setProjectMenu(null);
+          try { const result = await bridge.openProjectDir!(menuProject.dir!); if (!result.ok) notify(result.error || '打开目录失败', 'err'); }
+          catch (error) { notify((error as Error).message, 'err'); }
+        }}><FolderOpen size={15} />在资源管理器中打开</button>
+        <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectTerminal} onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'cli' }); }}><Terminal size={15} />在 CLI 中打开</button>
+        <button type="button" disabled={!bridge.pickDir || !bridge.listDir} onClick={async () => {
+          setProjectMenu(null);
+          if (!menuProject.dir || !bridge.openProjectBrowser) {
+            if (menuProject.id !== p?.id) switchProject(menuProject.id);
+            if (!menuProject.dir) setDirectoryPicker(true); else setBrowserOpen(true);
+            return;
+          }
+          try { const result = await bridge.openProjectBrowser(menuProject.id); if (!result.ok) notify(result.error || '打开浏览窗口失败', 'err'); }
+          catch (error) { notify((error as Error).message, 'err'); }
+        }}><Folder size={15} />浏览项目</button>
+        <button type="button" disabled={!menuProject.verifySource || !bridge.openVerifySource} onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'run' }); }}><Play size={15} />运行</button>
+        <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || menuProject.publishScript === '' || !bridge.runPublish || !!publishStates[menuProject.id]?.running}
+          onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'publish' }); }}><Rocket size={15} />发布</button>
+        <button type="button" className="remove-project" disabled={busy || data.projects.length <= 1} onClick={() => { setProjectMenu(null); setDeleting(menuProject); setModal('deleteProject'); }}><Trash size={15} />删除</button>
+      </div>}
+      {projectCommand && commandProject && <div className="overlay" role="dialog" aria-modal="true" aria-label={`确认${projectCommandNames[projectCommand.action]}`}
+        onClick={event => { if (event.target === event.currentTarget && !projectCommandBusy) setProjectCommand(null); }}>
+        <div className="dialog assign-picker-dialog">
+          <div className="dialog-head"><h3>{projectCommandNames[projectCommand.action]}「{commandProject.name}」</h3></div>
+          <p className="detail-body">{projectCommand.action === 'cli' ? '将按项目设置启动默认 CLI。' : projectCommand.action === 'run'
+            ? `将运行验证源 ${commandProject.verifySource?.value || ''}。`
+            : `将运行项目的发布脚本。当前有 ${commandProject.items.filter(item => item.status === 'pending_verification').length} 条待验证需求。`}</p>
+          <div className="dialog-actions"><button type="button" className="btn" autoFocus disabled={projectCommandBusy} onClick={() => setProjectCommand(null)}>取消</button>
+            <button type="button" className="btn primary" disabled={projectCommandBusy} onClick={() => void handleProjectCommand()}>{projectCommandBusy ? '正在启动…' : '确认'}</button></div>
+        </div>
+      </div>}
 
       <aside className="side">
         <div className="brand"><img className="mark" src="./app-icon.png" alt="ReqFlow" /><div>ReqFlow<small>需求流{appVersion ? ` v${appVersion}` : ''}</small></div></div>
@@ -1537,9 +1674,22 @@ export default function App() {
             onUpdateItem={updateChatRequirement}
             onDeleteItem={deleteChatRequirement}
             onOpenSettings={() => { setSettingsTab('ai'); setMode('SETTINGS'); }}
+            onOpenProjectSettings={() => openProjectGuide()}
             onOpenDetail={item => { setEditing(item); setModal('detail'); }}
             onOpenEditModal={item => edit(item)}
             onNewItem={() => edit()}
+            templateActions={[
+              { id: 'context', label: '功能转上下文', run: () => { setContextFeature(''); setContextWizard(true); } },
+              { id: 'baseline', label: '基线需求', run: editBaseline },
+              { id: 'publish', label: '发布功能需求', run: editPublish },
+              ...(data.customPromptTemplates || []).map(template => ({ id: template.id, label: template.name, run: () => edit(undefined, template) })),
+            ]}
+            onConfigureTemplates={() => { setSettingsTab('template'); setMode('SETTINGS'); }}
+            onSavePromptTemplate={async template => {
+              if (!await act({ op: 'customPromptTemplate', project: undefined, ...template })) return false;
+              notify('提示词模板已保存');
+              return true;
+            }}
             onScheduleItems={ids => generate(ids)}
             onSubmitVerify={item => void submitItem(item)}
             onRevertItem={item => void revertItem(item)}
@@ -1556,6 +1706,9 @@ export default function App() {
             publishStopping={!!terminalSession?.stopping}
             onPublish={triggerPublishFromChat}
             terminalSlot={terminalDock}
+            terminalView={chatTerminalView}
+            onSelectTerminalView={selectChatTerminalView}
+            terminalPanelOpen={terminalPanelOpen && hasTerminalDock}
             notify={notify}
           />
         ) : <>
@@ -1582,7 +1735,7 @@ export default function App() {
             {terminalDetached && <button className="btn" onClick={() => void detachTerminal().catch(e => notify(e.message, 'err'))}>终端</button>}
             {agentTerminalDetached && agentSession && <button className="btn" onClick={() => void detachAgentTerminal().catch(e => notify(e.message, 'err'))} title={'把 ' + agentName(agentSession.agent) + ' 指派终端切回前台'}>{agentName(agentSession.agent)} 终端</button>}
             {!!p?.verifySource && (
-              <button className="btn run" onClick={runVerifySource} title={'运行验证源：' + p.verifySource.value}>
+              <button className="btn run" onClick={() => void runVerifySource()} title={'运行验证源：' + p.verifySource.value}>
                 <Play size={16} />运行
               </button>
             )}

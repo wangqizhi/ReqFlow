@@ -9,7 +9,28 @@ import (
 
 const aiRequirementToolName = "edit_requirement_drafts"
 const aiPoolManageToolName = "manage_project_requirements"
+const aiCreateTemplateToolName = "create_prompt_template"
 const aiRequirementDraftLimit = 20
+
+func validateCustomPromptTemplate(values map[string]any) (string, string, error) {
+	name := strings.TrimSpace(coreString(values["name"]))
+	content := strings.TrimSpace(coreString(values["content"]))
+	if name == "" || content == "" || len([]rune(name)) > 80 || len([]rune(content)) > 20000 {
+		return "", "", errors.New("请填写模板名称和内容，名称最多 80 字，内容最多 20000 字")
+	}
+	return name, content, nil
+}
+
+func aiCreateTemplateToolDefinition(anthropic bool) map[string]any {
+	schema := json.RawMessage(`{"type":"object","required":["name","content"],"additionalProperties":false,"properties":{"name":{"type":"string","maxLength":80},"content":{"type":"string","maxLength":20000}}}`)
+	tool := map[string]any{"name": aiCreateTemplateToolName, "description": "用户明确要求创建提示词模板时，提供模板名称与正文供用户确认。"}
+	if anthropic {
+		tool["input_schema"] = schema
+		return tool
+	}
+	tool["parameters"] = schema
+	return map[string]any{"type": "function", "function": tool}
+}
 
 func aiPoolManageToolDefinition(anthropic bool) map[string]any {
 	schema := json.RawMessage(`{
@@ -81,10 +102,19 @@ func aiRequirementToolDefinition(anthropic bool) map[string]any {
 type aiRequirementToolResponse struct {
 	calls           []map[string]any
 	poolCalls       []map[string]any
+	template        map[string]any
 	allowPoolManage bool
 	reasoning       []string
 	invalid         bool
 	rejected        bool
+}
+
+func (r *aiRequirementToolResponse) definitions(anthropic bool) []any {
+	definitions := []any{aiRequirementToolDefinition(anthropic)}
+	if r.allowPoolManage {
+		definitions = append(definitions, aiPoolManageToolDefinition(anthropic), aiCreateTemplateToolDefinition(anthropic))
+	}
+	return definitions
 }
 
 func (r *aiRequirementToolResponse) addReasoning(text string) {
@@ -107,11 +137,15 @@ func (r *aiRequirementToolResponse) add(name string, input any) {
 		r.poolCalls = append(r.poolCalls, call)
 		return
 	}
+	if r.allowPoolManage && name == aiCreateTemplateToolName && r.template == nil {
+		r.template = call
+		return
+	}
 	r.invalid = true
 }
 
 func (r *aiRequirementToolResponse) called() bool {
-	return r.invalid || len(r.calls) > 0 || len(r.poolCalls) > 0
+	return r.invalid || len(r.calls) > 0 || len(r.poolCalls) > 0 || r.template != nil
 }
 
 func normalizeAIRequirementDraft(item map[string]any) (map[string]any, error) {
@@ -323,7 +357,16 @@ func (r *aiRequirementToolResponse) resultWithProject(text string, drafts []any,
 	}
 	var changes []any
 	var poolActions []any
+	var template map[string]string
 	traces := make([]map[string]any, 0, len(r.calls)+len(r.poolCalls))
+	if r.template != nil {
+		name, content, err := validateCustomPromptTemplate(r.template)
+		if err != nil {
+			return nil, err
+		}
+		template = map[string]string{"name": name, "content": content}
+		traces = append(traces, map[string]any{"name": aiCreateTemplateToolName, "operations": []string{"create"}})
+	}
 	for _, call := range r.calls {
 		reply := strings.TrimSpace(aiString(call["reply"]))
 		batch := aiArray(call["changes"])
@@ -362,7 +405,9 @@ func (r *aiRequirementToolResponse) resultWithProject(text string, drafts []any,
 		}
 	}
 	if len(replies) == 0 {
-		if len(poolActions) > 0 {
+		if template != nil {
+			replies = append(replies, "已拟好提示词模板，请确认保存。")
+		} else if len(poolActions) > 0 {
 			replies = append(replies, "已解析本轮需求池调整请求。")
 		} else {
 			replies = append(replies, "已更新本轮候选需求。")
@@ -376,6 +421,9 @@ func (r *aiRequirementToolResponse) resultWithProject(text string, drafts []any,
 	}
 	if len(poolActions) > 0 {
 		out["poolActions"] = poolActions
+	}
+	if template != nil {
+		out["promptTemplate"] = template
 	}
 	return out, nil
 }

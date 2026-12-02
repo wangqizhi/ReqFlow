@@ -6,7 +6,7 @@ import {
 import { localDate } from '../core/dates';
 import { itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
 import { agentName } from './assignment';
-import { Check, ChevronDown, Copy, Pencil, Play, Plus, RefreshCw, Rocket, Search, Terminal, X } from './icons';
+import { Check, ChevronDown, Copy, Layers, Pencil, Play, RefreshCw, Rocket, Search, Terminal, X } from './icons';
 
 const TYPE_LABELS: Record<string, string> = {
   feature: '新需求',
@@ -29,7 +29,7 @@ export interface ChatFlowPanelProps {
   busy: boolean;
   highlightItemId?: string;
   onClearHighlight?: () => void;
-  onNewItem(): void;
+  onOpenProjectSettings(): void;
   onOpenDetail(item: Item): void;
   onOpenEditModal(item: Item): void;
   onScheduleItems(ids: string[]): Promise<boolean> | void;
@@ -54,23 +54,19 @@ function archivedDate(item: Item) {
 
 export function ChatFlowPanel({
   project, agentSession, busy, highlightItemId, onClearHighlight,
-  onNewItem, onOpenDetail, onOpenEditModal, onScheduleItems,
+  onOpenProjectSettings, onOpenDetail, onOpenEditModal, onScheduleItems,
   onSubmitVerify, onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived,
   onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
   const [query, setQuery] = useState('');
-  const [collapsed, setCollapsed] = useState<Record<StageKey, boolean>>({
-    pool: false,
-    schedule: false,
-    verify: false,
-    archived: false,
-  });
+  const [openStage, setOpenStage] = useState<StageKey | 'all' | null>('all');
   const [archivedLimit, setArchivedLimit] = useState(12);
   const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([]);
   const lastSelectedRef = useRef<string>('');
 
   useEffect(() => {
     setQuery('');
+    setOpenStage('all');
     setArchivedLimit(12);
     setSelectedPoolIds([]);
     lastSelectedRef.current = '';
@@ -140,7 +136,7 @@ export function ChatFlowPanel({
           : stages.archived.some(i => i.id === highlightItemId)
             ? 'archived'
             : 'pool';
-    setCollapsed(prev => prev[ownerStage] ? { ...prev, [ownerStage]: false } : prev);
+    setOpenStage(ownerStage);
     const frame = requestAnimationFrame(() => {
       const node = document.querySelector<HTMLElement>(`.chat-flow-panel [data-flow-item-id="${CSS.escape(highlightItemId)}"]`);
       node?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -153,7 +149,7 @@ export function ChatFlowPanel({
   }, [highlightItemId, onClearHighlight, stages]);
 
   const toggleStage = (key: StageKey) => {
-    setCollapsed(prev => ({ ...prev, [key]: !prev[key] }));
+    setOpenStage(prev => prev === key ? null : key);
   };
 
   function togglePoolSelect(itemId: string, shiftKey: boolean) {
@@ -193,6 +189,7 @@ export function ChatFlowPanel({
     const ok = await onScheduleItems(valid);
     if (ok !== false) {
       setSelectedPoolIds([]);
+      if (openStage !== 'all') setOpenStage('schedule');
       if (skipped > 0) notify(`已排期 ${valid.length} 条需求，跳过 ${skipped} 条状态已变化的需求`);
     }
   }
@@ -220,8 +217,8 @@ export function ChatFlowPanel({
               </button>
             )}
           </label>
-          <button type="button" className="icon-btn" aria-label="新建需求" title="新建需求到需求池" onClick={onNewItem}>
-            <Plus size={15} />
+          <button type="button" className="icon-btn" aria-label="项目设置" title="项目设置" onClick={onOpenProjectSettings}>
+            <Layers size={15} />
           </button>
         </div>
       </div>
@@ -229,9 +226,11 @@ export function ChatFlowPanel({
       <div className="chat-flow-stages">
         {STAGE_META.map(({ key, title, emptyHint }) => {
           const list = stages[key];
-          const isCollapsed = collapsed[key];
+          const isCollapsed = openStage !== 'all' && openStage !== key;
           const shown = key === 'archived' ? list.slice(0, archivedLimit) : list;
           const isEmpty = list.length === 0;
+          const executing = key === 'schedule' ? list.filter(item => itemExecuting(item, agentSession)).length : 0;
+          const waiting = list.length - executing;
           return (
             <section
               key={key}
@@ -247,9 +246,9 @@ export function ChatFlowPanel({
                 >
                   <ChevronDown size={14} className={isCollapsed ? 'folded' : ''} />
                   <strong>{title}</strong>
-                  <span className={`chat-flow-count${key === 'verify' && list.length > 0 ? ' has-pending' : ''}`}>
-                    {list.length}
-                  </span>
+                  {executing > 0 && <span className="chat-flow-count has-pending" title={`${executing} 条执行中`} aria-label={`${executing} 条执行中`}>{executing}</span>}
+                  {(key !== 'schedule' || waiting > 0) && <span className={`chat-flow-count${key === 'verify' && waiting > 0 ? ' has-pending' : ''}`}
+                    title={key === 'schedule' ? `${waiting} 条未执行` : undefined} aria-label={key === 'schedule' ? `${waiting} 条未执行` : undefined}>{waiting}</span>}
                 </button>
                 {key === 'pool' && list.length > 0 && !isCollapsed && (
                   <div className="chat-flow-batch-bar">

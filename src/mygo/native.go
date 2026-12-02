@@ -330,6 +330,11 @@ func (n *nativeHost) call(method string, args []any) (any, error) {
 		return nil, nil
 	case "window.minimize":
 		w.Minimize()
+	case "window.toggleMaximize":
+		w.ToggleMaximize()
+		return w.IsMaximized(), nil
+	case "window.isMaximized":
+		return w.IsMaximized(), nil
 	case "window.close":
 		go mygo.App.Quit()
 	case "window.show":

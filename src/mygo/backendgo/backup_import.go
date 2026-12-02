@@ -143,10 +143,17 @@ func mergeBackupWorkspace(local, incoming map[string]any) (map[string]any, map[s
 	}
 	state := desktopMap(coreClone(local))
 	addedProjects, addedItems := 0, 0
-	for _, key := range []string{"folders", "contextPrompts"} {
+	for _, key := range []string{"folders", "contextPrompts", "customPromptTemplates"} {
 		entries := desktopList(state[key])
 		for _, value := range desktopList(incoming[key]) {
 			entry := desktopMap(value)
+			if key == "customPromptTemplates" {
+				name, content, err := validateCustomPromptTemplate(entry)
+				if err != nil || coreFindCaseInsensitiveName(entries, name) {
+					continue
+				}
+				entry = map[string]any{"id": entry["id"], "name": name, "content": content}
+			}
 			if id := desktopString(entry["id"]); id != "" && coreFind(entries, id) == nil {
 				entries = append(entries, entry)
 			}
@@ -223,4 +230,13 @@ func mergeBackupWorkspace(local, incoming map[string]any) (map[string]any, map[s
 	}
 	state["projects"] = all
 	return NormalizeWorkspace(state), map[string]any{"projects": addedProjects, "items": addedItems}, nil
+}
+
+func coreFindCaseInsensitiveName(entries []any, name string) bool {
+	for _, entry := range entries {
+		if strings.EqualFold(coreString(coreMap(entry)["name"]), name) {
+			return true
+		}
+	}
+	return false
 }

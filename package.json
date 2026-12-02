@@ -1,7 +1,7 @@
 {
   "name": "reqflow-desktop",
   "productName": "ReqFlow",
-  "version": "2.25.3",
+  "version": "2.26.0",
   "description": "ReqFlow · 需求流 — Go/MyGO 个人需求管理与 Prompt 工作台",
   "private": true,
   "author": "ReqFlow Local",
@@ -42,6 +42,7 @@
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0"
   }
 }

@@ -1,10 +1,11 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { bridge, type TerminalSession, type TerminalPeer } from './api';
 import { agentLogOnly, agentName } from './assignment';
-import { Check, Minus, Maximize2, RefreshCw, X } from './icons';
+import { Check, ExternalLink, Minus, Maximize2, Minimize2, RefreshCw, X } from './icons';
 import { useTerminalClipboard } from './terminal-clipboard';
 
 // REQ-369：聊天模式下终端配色跟随当前界面主题（经典/奶油/暗色），普通模式保持原有深色终端
@@ -135,7 +136,33 @@ function elapsedTime(start: number, end: number) {
   const seconds = Math.max(0, Math.floor((end - start) / 1000));
   return (seconds >= 3600 ? String(Math.floor(seconds / 3600)).padStart(2, '0') + ':' : '') + String(Math.floor(seconds / 60) % 60).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
 }
-export function PublishTerminal({ runId, project, session, onClose, onDetach, tabs, chatThemed = false }: { runId: string; project: string; session: PublishSession; tabs?: ReactNode; chatThemed?: boolean; onClose(): void; onDetach?(): Promise<void> }) {
+type TerminalLayout = { expanded: boolean; onToggle(): void };
+
+function TerminalLayoutButton({ expanded, onToggle }: TerminalLayout) {
+  const label = expanded ? '恢复底部终端' : '最大化到聊天区';
+  return <button type="button" className="icon-btn" aria-label={label} title={label} onClick={onToggle}>
+    {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+  </button>;
+}
+
+function useTerminalRenderer(xterm: { current: Terminal | null }, enabled: boolean, runId: string) {
+  useEffect(() => {
+    const terminal = xterm.current;
+    if (!enabled || !terminal) return;
+    let addon: WebglAddon | undefined;
+    try {
+      addon = new WebglAddon();
+      addon.onContextLoss(() => addon?.dispose());
+      terminal.loadAddon(addon);
+    } catch {
+      addon?.dispose();
+      return;
+    }
+    return () => addon?.dispose();
+  }, [xterm, enabled, runId]);
+}
+
+export function PublishTerminal({ runId, project, session, onClose, onDetach, tabs, chatThemed = false, gpuEnabled = false, layout }: { runId: string; project: string; session: PublishSession; tabs?: ReactNode; chatThemed?: boolean; gpuEnabled?: boolean; layout?: TerminalLayout; onClose(): void; onDetach?(): Promise<void> }) {
   const container = useRef<HTMLDivElement>(null);
   const veil = useRef<HTMLDivElement>(null);
   const veilApi = useRef<{ show(): void; hide(): void } | null>(null);
@@ -308,6 +335,7 @@ export function PublishTerminal({ runId, project, session, onClose, onDetach, ta
       xterm.current = null;
     };
   }, [runId, project]);
+  useTerminalRenderer(xterm, gpuEnabled, runId);
   useEffect(() => {
     const applyTheme = () => { if (xterm.current) xterm.current.options.theme = resolveTerminalTheme(chatThemed); };
     applyTheme();
@@ -321,7 +349,8 @@ export function PublishTerminal({ runId, project, session, onClose, onDetach, ta
       {!session.idle && <span className={'terminal-indicator ' + (session.running ? 'running' : session.result?.ok ? 'success' : 'failure')} aria-label={session.running ? '发布运行中' : session.result?.ok ? '发布成功' : '发布失败'}>{session.running ? <RefreshCw size={14} className="terminal-spinner" /> : session.result?.ok ? <Check size={14} /> : <X size={14} />}</span>}
       <span className="terminal-status" role="status">{copyMessage || detachError || readError || (session.idle ? '就绪 · 等待发布' : session.running ? '运行中 · ' + (session.step || '准备发布…') : session.result?.ok ? '发布完成' : '发布失败')}</span>
       {!session.idle && <time className="terminal-elapsed" aria-label={session.running ? '运行时间' : '总用时'} dateTime={'PT' + Math.max(0, Math.floor(((session.endedAt || now) - session.startedAt) / 1000)) + 'S'}>{session.running ? '运行 ' : '用时 '}{elapsedTime(session.startedAt, session.endedAt || now)}</time>}
-      {onDetach && <button className="icon-btn" aria-label="在独立窗口打开终端" title="在独立窗口打开终端" disabled={detaching} onClick={() => void detach()}><Maximize2 size={16} /></button>}
+      {layout && <TerminalLayoutButton {...layout} />}
+      {onDetach && <button className="icon-btn" aria-label="在独立窗口打开终端" title="在独立窗口打开终端" disabled={detaching} onClick={() => void detach()}>{layout ? <ExternalLink size={16} /> : <Maximize2 size={16} />}</button>}
       <button className="icon-btn" aria-label={onDetach ? '收起终端' : '关闭终端'} title="关闭显示，发布继续运行" onClick={onClose}><Minus size={16} /></button></header>{tabs}
     <div className="publish-terminal-body" onContextMenuCapture={onContextMenu} onMouseDownCapture={onMouseDown} onMouseUp={onMouseUp}>
       <div className="publish-terminal-content" ref={container} />
@@ -362,7 +391,7 @@ export const AGENT_INPUT_IDLE_MS = 45000;
 export function agentNeedsInput(done: boolean | undefined, idleMs: number | undefined) {
   return !done && (idleMs || 0) >= AGENT_INPUT_IDLE_MS;
 }
-export function AgentTerminal({ runId, project, agent, onClose, onDetach, onState, tabs, chatThemed = false }: { runId: string; project: string; agent: string; tabs?: ReactNode; chatThemed?: boolean; onClose(done: boolean): void; onDetach?(): Promise<void>; onState?(state: { needsInput: boolean; done: boolean }): void }) {
+export function AgentTerminal({ runId, project, agent, onClose, onDetach, onState, tabs, chatThemed = false, gpuEnabled = false, layout }: { runId: string; project: string; agent: string; tabs?: ReactNode; chatThemed?: boolean; gpuEnabled?: boolean; layout?: TerminalLayout; onClose(done: boolean): void; onDetach?(): Promise<void>; onState?(state: { needsInput: boolean; done: boolean }): void }) {
   // ZCode 使用只读任务日志；DeepSeek Harness 由后端嵌入的聊天客户端提供交互终端
   const logOnly = agentLogOnly(agent);
   const container = useRef<HTMLDivElement>(null);
@@ -393,41 +422,57 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!);
     xterm.current = terminal;
     const selectionSub = bind(terminal);
-    // A native scrollbar remains visible, including when xterm auto-hides its own.
+    // Use a single scrollbar for normal scrollback and alternate-screen snapshots.
     const scrollbar = historyScroll.current!, spacer = historySize.current!;
     let syncingTop = -1;
-    let frames: string[] = [], previousFrame = '';
+    const frames: string[] = [];
+    let previousFrame = '', selectedFrame: number | null = null;
     const history = historyView.current!;
-    const showHistory = () => {
-      if (terminal.buffer.active.type !== 'alternate') { history.hidden = true; return; }
-      const index = Math.round(scrollbar.scrollTop / Math.max(1, scrollbar.clientHeight));
-      history.hidden = index >= frames.length;
-      if (!history.hidden) history.textContent = frames[index] || '';
+    const showHistory = (index: number | null) => {
+      const frame = index === null ? undefined : frames[index];
+      history.hidden = frame === undefined;
+      if (frame !== undefined && history.textContent !== frame) history.textContent = frame;
+    };
+    const setScrollGeometry = (height: number, top: number, overflow: boolean) => {
+      const nextHeight = `${height}px`;
+      if (spacer.style.height !== nextHeight) spacer.style.height = nextHeight;
+      if (Math.abs(scrollbar.scrollTop - top) > 1) { syncingTop = top; scrollbar.scrollTop = top; }
+      const tabIndex = overflow ? 0 : -1;
+      if (scrollbar.tabIndex !== tabIndex) scrollbar.tabIndex = tabIndex;
     };
     const syncScroll = () => {
       const buffer = terminal.buffer.active;
-      const range = Math.max(1, scrollbar.clientHeight);
+      const range = scrollbar.clientHeight;
       if (buffer.type === 'alternate') {
         const frame = Array.from({ length: terminal.rows }, (_, row) => buffer.getLine(row)?.translateToString(true) || '').join('\n');
         if (frame !== previousFrame) {
-          const atBottom = scrollbar.scrollTop >= scrollbar.scrollHeight - range - 2;
           if (previousFrame) frames.push(previousFrame);
-          if (frames.length > 1000) frames.shift();
+          if (frames.length > 1000) {
+            frames.shift();
+            if (selectedFrame !== null) selectedFrame = Math.max(0, selectedFrame - 1);
+          }
           previousFrame = frame;
-          spacer.style.height = `${range * (frames.length + 1)}px`;
-          if (atBottom) { syncingTop = frames.length * range; scrollbar.scrollTop = syncingTop; }
         }
-        showHistory(); return;
+        if (range) setScrollGeometry(range * (frames.length + 1), (selectedFrame ?? frames.length) * range, frames.length > 0);
+        showHistory(selectedFrame);
+      } else if (range) {
+        selectedFrame = null;
+        showHistory(null);
+        const line = range / Math.max(1, terminal.rows);
+        setScrollGeometry(range + buffer.baseY * line, buffer.viewportY * line, buffer.baseY > 0);
       }
-      history.hidden = true;
-      spacer.style.height = `${scrollbar.clientHeight + buffer.baseY * range / Math.max(1, terminal.rows)}px`;
-      const top = buffer.viewportY * range / Math.max(1, terminal.rows);
-      if (Math.abs(scrollbar.scrollTop - top) > 1) { syncingTop = top; scrollbar.scrollTop = top; }
     };
     const scrollHistory = () => {
-      if (Math.abs(scrollbar.scrollTop - syncingTop) <= 1) { syncingTop = -1; return; }
-      if (terminal.buffer.active.type === 'alternate') { showHistory(); return; }
-      terminal.scrollToLine(Math.round(scrollbar.scrollTop * Math.max(1, terminal.rows) / Math.max(1, scrollbar.clientHeight)));
+      const { scrollTop, clientHeight } = scrollbar;
+      if (!clientHeight) return;
+      const programmatic = Math.abs(scrollTop - syncingTop) <= 1;
+      syncingTop = -1;
+      if (programmatic) return;
+      if (terminal.buffer.active.type === 'alternate') {
+        const index = Math.round(scrollTop / clientHeight);
+        selectedFrame = index < frames.length ? index : null;
+        showHistory(selectedFrame);
+      } else terminal.scrollToLine(Math.round(scrollTop * Math.max(1, terminal.rows) / clientHeight));
     };
     scrollbar.addEventListener('scroll', scrollHistory);
     const scrollSub = terminal.onScroll(syncScroll);
@@ -462,6 +507,7 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
     terminal.focus(); void poll();
     return () => { disposed = true; clearTimeout(timer); observer.disconnect(); scrollbar.removeEventListener('scroll', scrollHistory); scrollSub.dispose(); writeSub.dispose(); input.dispose(); selectionSub.dispose(); terminal.dispose(); xterm.current = null; };
   }, [runId]);
+  useTerminalRenderer(xterm, gpuEnabled, runId);
   useEffect(() => {
     const applyTheme = () => { if (xterm.current) xterm.current.options.theme = resolveTerminalTheme(chatThemed); };
     applyTheme();
@@ -470,7 +516,31 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     return () => observer.disconnect();
   }, [chatThemed]);
-  return <section className="publish-terminal" aria-label={agent + (logOnly ? ' 任务日志' : ' 交互终端')} data-run-id={runId}><header><strong>Terminal · {project} · {agent}</strong><span className={'terminal-status' + (waiting && !done ? ' waiting' : '')} role="status">{copyMessage || error || (done ? '会话已结束' : logOnly ? '任务执行日志 · 不支持输入 · 结果以待验证回写为准' : waiting ? '可能等待输入，请在终端处理交互' : '可在终端输入，与 ' + agent + ' 沟通')}</span><button className="btn sm" disabled={done || stopping} onClick={async () => { setStopping(true); try { const r = await bridge.stopAgent?.(runId); if (!r?.ok) throw Error(r?.error || '停止失败'); } catch (e: any) { setError(e.message); } finally { setStopping(false); } }}>停止</button>{onDetach && <button className="icon-btn" aria-label={'在独立窗口打开 ' + agent + ' 终端'} title="最大化：在独立窗口打开终端" disabled={detaching} onClick={() => void detach()}><Maximize2 size={16} /></button>}<button className="icon-btn" aria-label={done ? '关闭 ' + agent + ' 终端' : '收起 ' + agent + ' 终端'} title={done ? '关闭终端' : '收起后继续运行'} onClick={() => onClose(done)}><Minus size={16} /></button></header>{tabs}<div className="publish-terminal-body" onContextMenuCapture={onContextMenu} onMouseDownCapture={onMouseDown} onMouseUp={onMouseUp}><div className="publish-terminal-content agent-terminal-content" ref={container} /><pre className="agent-history-view" ref={historyView} hidden /><div className="agent-history-scroll" ref={historyScroll} role="region" aria-label="Agent 执行历史滚动条" tabIndex={0}><div ref={historySize} /></div></div></section>;
+  async function stop() {
+    setStopping(true);
+    try {
+      const result = await bridge.stopAgent?.(runId);
+      if (!result?.ok) throw Error(result?.error || '停止失败');
+    } catch (e: any) { setError(e.message); }
+    finally { setStopping(false); }
+  }
+  return <section className="publish-terminal" aria-label={agent + (logOnly ? ' 任务日志' : ' 交互终端')} data-run-id={runId}>
+    <header>
+      <strong>Terminal · {project} · {agent}</strong>
+      <span className={'terminal-status' + (waiting && !done ? ' waiting' : '')} role="status">{copyMessage || error || (done ? '会话已结束' : logOnly ? '任务执行日志 · 不支持输入 · 结果以待验证回写为准' : waiting ? '可能等待输入，请在终端处理交互' : '可在终端输入，与 ' + agent + ' 沟通')}</span>
+      {!chatThemed && <button className="btn sm" disabled={done || stopping} onClick={() => void stop()}>停止</button>}
+      {layout && <TerminalLayoutButton {...layout} />}
+      {onDetach && <button className="icon-btn" aria-label={'在独立窗口打开 ' + agent + ' 终端'} title="在独立窗口打开终端" disabled={detaching} onClick={() => void detach()}>{layout ? <ExternalLink size={16} /> : <Maximize2 size={16} />}</button>}
+      <button className="icon-btn" aria-label={done ? '关闭 ' + agent + ' 终端' : '收起 ' + agent + ' 终端'} title={done ? '关闭终端' : '收起后继续运行'} onClick={() => onClose(done)}><Minus size={16} /></button>
+      {chatThemed && <button className="icon-btn" aria-label="停止终端进程" title="停止终端进程" disabled={done || stopping} onClick={() => void stop()}><X size={16} /></button>}
+    </header>
+    {tabs}
+    <div className="publish-terminal-body" onContextMenuCapture={onContextMenu} onMouseDownCapture={onMouseDown} onMouseUp={onMouseUp}>
+      <div className="publish-terminal-content agent-terminal-content" ref={container} />
+      <pre className="agent-history-view" ref={historyView} hidden />
+      <div className="agent-history-scroll" ref={historyScroll} role="region" aria-label="Agent 执行历史滚动条" tabIndex={-1}><div ref={historySize} /></div>
+    </div>
+  </section>;
 }
 
 // 指派终端的独立窗口（REQ-212）：与主窗口共享同一个后端会话，关闭窗口不结束会话。

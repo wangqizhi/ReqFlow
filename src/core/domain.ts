@@ -123,7 +123,8 @@ export type Project = {
 };
 
 export type ContextPrompt = { id: string; title: string; body: string; tags: string[]; projectId?: string; feature?: string; code?: string; files?: string[] };
-export type Workspace = { projects: Project[]; folders?: { id: string; name: string }[]; baselineTemplate?: string; publishTemplate?: string; corePromptTemplate?: string; contextPrompts?: ContextPrompt[] };
+export type CustomPromptTemplate = { id: string; name: string; content: string };
+export type Workspace = { projects: Project[]; folders?: { id: string; name: string }[]; baselineTemplate?: string; publishTemplate?: string; corePromptTemplate?: string; contextPrompts?: ContextPrompt[]; customPromptTemplates?: CustomPromptTemplate[] };
 
 export const DEFAULT_DELIVERY = '说明改动、测试命令和结果、未解决的问题。';
 export const DEFAULT_CONTEXT_RULES_LIMIT = 500;
@@ -471,6 +472,19 @@ async function applyOperation(s: Workspace, a: any) {
 
   if (a.op === 'globalPublishTemplate') {
     s.publishTemplate = String(a.text || '').trim() || undefined;
+    return;
+  }
+
+  if (a.op === 'customPromptTemplate') {
+    const name = typeof a.name === 'string' ? a.name.trim() : '';
+    const content = typeof a.content === 'string' ? a.content.trim() : '';
+    if (!name || !content || [...name].length > 80 || [...content].length > 20000) throw Error('请填写模板名称和内容，名称最多 80 字，内容最多 20000 字');
+    const templates = s.customPromptTemplates ||= [];
+    const existing = a.id ? templates.find(template => template.id === a.id) : undefined;
+    if (a.id && !existing) throw Error('模板不存在，请刷新后重试');
+    if (templates.some(template => template.id !== a.id && template.name.toLowerCase() === name.toLowerCase())) throw Error('已存在同名模板');
+    if (existing) Object.assign(existing, { name, content });
+    else templates.push({ id: crypto.randomUUID(), name, content });
     return;
   }
 

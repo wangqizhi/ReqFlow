@@ -9,7 +9,7 @@ const temp = await mkdtemp(path.join(os.tmpdir(), 'reqflow-usage-'));
 try {
   const outfile = path.join(temp, 'usage.mjs');
   await build({ entryPoints: ['src/renderer/token-usage.tsx'], bundle: true, platform: 'node', format: 'esm', outfile });
-  const { taskUsageRows, hasUnreportedAntigravityTask } = await import(pathToFileURL(outfile));
+  const { taskUsageRows, usageTrend, hasUnreportedAntigravityTask } = await import(pathToFileURL(outfile));
   const now = Date.now();
   const history = (offset, tokens) => ({ event: '实现完成', time: new Date(now + offset).toISOString(), execution: { runId: 'run' }, usage: [{ model: 'model', reasoningEffort: 'high', scope: 'run', sessionId: 'exact-session', inputTokens: tokens, outputTokens: 10 }] });
   const projects = [{ id: 'p', name: 'Project', items: [{ id: 'a', number: 'REQ-A', history: [history(0, 100)] }, { id: 'b', number: 'REQ-B', history: [history(1, 120)] }] }];
@@ -37,7 +37,7 @@ try {
   assert.equal(recovered[0].client, 'antigravity');
   assert.equal(recovered[0].model, 'gemini-example');
   assert.equal(recovered[0].input, 50);
-  projects[0].items[0].history.push({ event: '创建', time: '2020-01-01T00:00:00Z', creationUsage: { client: 'codex' } });
+  projects[0].items[0].history.push({ event: '创建', time: '2020-01-01T00:00:00Z', creationUsage: { client: 'codex', requestedAt: '2020-01-01T00:00:00Z' } });
   const combined = { ...antigravityUsage, 'create:b': [{ model: 'created-by-model', inputTokens: 12, outputTokens: 5, scope: 'run', sessionId: 'session' }] };
   const creations = taskUsageRows(projects, 0, 'p', combined, '2026-12-01', 'create');
   assert.equal(creations.length, 1);
@@ -46,5 +46,16 @@ try {
   assert.equal(creations[0].shared, false);
   assert.equal(taskUsageRows(projects, 0, 'p', combined, '2026-12-01', 'implement').length, 1);
   assert.equal(taskUsageRows(projects, 0, 'p', combined).length, 2);
-  console.log('PASS: shared usage deduplication, project/date filters, and Antigravity history.');
+  const discussion = { projectId: 'p', turnId: 'discussion-1', time: '2026-11-30T12:00:00', model: 'chat-api', inputTokens: 25, outputTokens: 5 };
+  const estimated = { ...discussion, turnId: 'discussion-2', model: 'chat-cli', inputTokens: 10, estimated: true };
+  projects[0].items[0].history.push({ event: '创建', time: '2026-12-01T12:00:00', creationUsage: { client: 'ai-workspace', turnId: discussion.turnId }, usage: [discussion] });
+  const merged = taskUsageRows(projects, 7, 'p', combined, '2026-12-01', 'create', [discussion, estimated]);
+  assert.equal(merged.length, 2, 'creation from a recorded chat turn is not counted a second time');
+  assert.equal(merged.reduce((sum, row) => sum + row.input + row.output, 0), 45);
+  assert.equal(merged.find(row => row.model === 'chat-cli').estimated, true);
+  assert.equal(usageTrend([{ ...merged[1], time: new Date().toISOString() }], 1).points[0].estimated, true);
+  assert.deepEqual(taskUsageRows(projects, 1, 'p', combined, '2026-12-01', 'create', [discussion, estimated]), []);
+  assert.deepEqual(taskUsageRows(projects, 7, 'other', combined, '2026-12-01', 'create', [discussion]), []);
+  assert.equal(taskUsageRows(projects, 0, 'p', combined, '2026-12-01', 'implement', [discussion]).length, 1);
+  console.log('PASS: shared and discussion usage deduplication, estimates, project/date filters, and Antigravity history.');
 } finally { await rm(temp, { recursive: true, force: true }); }

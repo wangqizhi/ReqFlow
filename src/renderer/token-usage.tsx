@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import type { Project } from '../core/domain';
 import { localDate } from '../core/dates';
-import type { StatsAntigravityUsageResult, StatsLocalUsage, StatsLocalUsageResult, StatsUsageByRun } from './api';
+import type { StatsDiscussionUsage, StatsDiscussionUsageResult, StatsAntigravityUsageResult, StatsLocalUsage, StatsLocalUsageResult, StatsUsageByRun } from './api';
 
 const usageTypes = { all: '全部', create: '新建需求', implement: '需求实现' } as const;
 type UsageType = keyof typeof usageTypes;
-type UsageRow = { key: string; projectId: string; project: string; requirement: string; client: string; model: string; effort: string; input: number; output: number; cached: number; reasoning: number; source: string; shared: boolean; time: string; type: Exclude<UsageType, 'all'> | 'local' };
+type UsageRow = { key: string; projectId: string; project: string; requirement: string; client: string; model: string; effort: string; input: number; output: number; cached: number; reasoning: number; source: string; shared: boolean; time: string; estimated?: boolean; type: Exclude<UsageType, 'all'> | 'local' };
 
-const CLIENT_LABELS: Record<string, string> = { codex: 'Codex', zcode: 'ZCode', pi: 'Pi', 'claude-code': 'Claude Code', dsh: 'DeepSeek Harness', opencode: 'OpenCode', antigravity: 'Antigravity', agy: 'Antigravity (agy)', cli: 'CLI', 'ai-workspace': 'AI 需求工作台' };
+const CLIENT_LABELS: Record<string, string> = { codex: 'Codex', zcode: 'ZCode', pi: 'Pi', 'claude-code': 'Claude Code', dsh: 'DeepSeek Harness', opencode: 'OpenCode', antigravity: 'Antigravity', agy: 'Antigravity (agy)', cli: 'CLI', 'ai-workspace': 'AI 需求工作台', 'chat-mode': '聊天模式' };
 export const statsClientLabel = (id: string) => CLIENT_LABELS[id] || id || '未知';
 
 export function statsExecutionClient(event: { execution?: { client?: string; runId?: string }; note?: string }): string {
@@ -17,7 +17,7 @@ export function statsExecutionClient(event: { execution?: { client?: string; run
   return client;
 }
 
-const exactTokens = (value: number) => `${value.toLocaleString('zh-CN')} Token`;
+const tokenLabel = (value: number, estimated = false) => `${estimated ? '约 ' : ''}${value.toLocaleString('zh-CN')} Token`;
 export function formatTokens(value: number): string {
   if (value < 10000) return value.toLocaleString('zh-CN');
   const unit = value >= 100000000 ? 100000000 : 10000;
@@ -35,17 +35,19 @@ export function usageTrend(rows: UsageRow[], days: number) {
   const monthly = end.getTime() - start.getTime() > 90 * 86400000;
   const keyOf = (date: Date) => localDate(date).slice(0, monthly ? 7 : 10);
   const sums = new Map<string, number>();
+  const estimatedDates = new Set<string>();
   for (const row of rows) {
     const date = new Date(row.time);
     if (!Number.isFinite(date.getTime())) continue;
     const key = keyOf(date);
     sums.set(key, (sums.get(key) || 0) + row.input + row.output);
+    if (row.estimated) estimatedDates.add(key);
   }
   if (monthly) start.setDate(1);
-  const points: { date: string; value: number }[] = [];
+  const points: { date: string; value: number; estimated: boolean }[] = [];
   for (const cursor = new Date(start); cursor <= end; monthly ? cursor.setMonth(cursor.getMonth() + 1) : cursor.setDate(cursor.getDate() + 1)) {
     const date = keyOf(cursor);
-    points.push({ date, value: sums.get(date) || 0 });
+    points.push({ date, value: sums.get(date) || 0, estimated: estimatedDates.has(date) });
   }
   return { monthly, points };
 }
@@ -61,7 +63,7 @@ function TokenTrend({ rows, days, includeLocal }: { rows: UsageRow[]; days: numb
   const y = (value: number) => bottom - value / max * (bottom - top);
   const labels = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])];
   return <figure className="token-trend">
-    <figcaption><strong>{monthly ? '每月' : '每日'} Token 消耗</strong><span role="status">{tip ? `${tip.date} · ${exactTokens(tip.value)}` : `${includeLocal ? '按需求记录与本地会话日期汇总' : '按需求新建或实现日期汇总'} · 悬停或聚焦查看精确值`}</span></figcaption>
+    <figcaption><strong>{monthly ? '每月' : '每日'} Token 消耗</strong><span role="status">{tip ? `${tip.date} · ${tokenLabel(tip.value, tip.estimated)}` : `${includeLocal ? '含本地会话' : '按记录日期汇总'} · 悬停或聚焦查看数值`}</span></figcaption>
     <svg viewBox={`0 0 ${width} 198`} role="group" aria-label={`${monthly ? '每月' : '每日'} Token 消耗趋势`}>
       {[0, max / 2, max].map(value => <g key={value} aria-hidden="true">
         <line x1={left} x2={width - right} y1={y(value)} y2={y(value)} className="token-grid" />
@@ -69,18 +71,18 @@ function TokenTrend({ rows, days, includeLocal }: { rows: UsageRow[]; days: numb
       </g>)}
       {points.map((point, index) => <g key={point.date}>
         <rect x={left + index * slot + slot * 0.18} y={y(point.value)} width={slot * 0.64} height={bottom - y(point.value)} rx={Math.min(3, slot * 0.1)} className="token-trend-bar" aria-hidden="true" />
-        <rect x={left + index * slot} y={top} width={slot} height={bottom - top} className="token-trend-hit" tabIndex={0} role="img" aria-label={`${point.date}：${exactTokens(point.value)}`} onFocus={() => setFocus(point.date)} onBlur={() => setFocus('')} onPointerEnter={() => setFocus(point.date)} onPointerLeave={() => setFocus('')}>
-          <title>{point.date}：{exactTokens(point.value)}</title>
+        <rect x={left + index * slot} y={top} width={slot} height={bottom - top} className="token-trend-hit" tabIndex={0} role="img" aria-label={`${point.date}：${tokenLabel(point.value, point.estimated)}`} onFocus={() => setFocus(point.date)} onBlur={() => setFocus('')} onPointerEnter={() => setFocus(point.date)} onPointerLeave={() => setFocus('')}>
+          <title>{point.date}：{tokenLabel(point.value, point.estimated)}</title>
         </rect>
       </g>)}
       {labels.map(index => <text key={index} x={x(index)} y={185} textAnchor="middle" className="stats-axis">{points[index].date}</text>)}
     </svg>
-    <details><summary>趋势数据明细</summary><div className="token-usage-scroll"><table className="stats-table"><thead><tr><th>{monthly ? '月份' : '日期'}</th><th>Token 合计</th></tr></thead><tbody>{points.map(point => <tr key={point.date}><td>{point.date}</td><td>{point.value.toLocaleString('zh-CN')}</td></tr>)}</tbody></table></div></details>
+    <details><summary>趋势数据明细</summary><div className="token-usage-scroll"><table className="stats-table"><thead><tr><th>{monthly ? '月份' : '日期'}</th><th>Token 合计</th></tr></thead><tbody>{points.map(point => <tr key={point.date}><td>{point.date}</td><td>{point.estimated ? '约 ' : ''}{point.value.toLocaleString('zh-CN')}</td></tr>)}</tbody></table></div></details>
   </figure>;
 }
 
-function TokenValue({ value }: { value: number }) {
-  return <span title={exactTokens(value)} aria-label={exactTokens(value)}>{formatTokens(value)}</span>;
+function TokenValue({ value, estimated }: { value: number; estimated?: boolean }) {
+  return <span title={tokenLabel(value, estimated)} aria-label={tokenLabel(value, estimated)}>{estimated ? '约 ' : ''}{formatTokens(value)}</span>;
 }
 
 function usageRangeStart(days: number, today: string) {
@@ -89,11 +91,24 @@ function usageRangeStart(days: number, today: string) {
   return start;
 }
 
-export function taskUsageRows(projects: Project[], days: number, projectId = '', usageByRun?: StatsUsageByRun, today = localDate(), type: UsageType = 'all'): UsageRow[] {
+export function taskUsageRows(projects: Project[], days: number, projectId = '', usageByRun?: StatsUsageByRun, today = localDate(), type: UsageType = 'all', discussionUsage: StatsDiscussionUsage[] = []): UsageRow[] {
   const cutoff = days ? usageRangeStart(days, today).getTime() : 0;
   const end = new Date(today + 'T00:00:00');
   end.setDate(end.getDate() + 1);
   const rows = new Map<string, UsageRow>();
+  const projectNames = new Map(projects.map(project => [project.id, project.name]));
+  const discussionTurns = new Set(discussionUsage.filter(turn => projectNames.has(turn.projectId)).map(turn => turn.turnId));
+  if (type !== 'implement') for (const turn of discussionUsage) {
+    const project = projectNames.get(turn.projectId);
+    if (project === undefined || (projectId && turn.projectId !== projectId)) continue;
+    const key = `${turn.projectId}/discussion/${turn.turnId}`;
+    rows.set(key, {
+      key, projectId: turn.projectId, project, requirement: 'AI 讨论', client: 'chat-mode',
+      model: turn.model || '未知模型', effort: turn.reasoningEffort || '未提供', input: turn.inputTokens,
+      output: turn.outputTokens, cached: 0, reasoning: 0, source: turn.estimated ? '聊天估算' : '供应商上报',
+      estimated: turn.estimated, shared: false, time: turn.time, type: 'create',
+    });
+  }
   for (const project of projects) {
     if (projectId && project.id !== projectId) continue;
     for (const item of project.items || []) for (const event of item.history || []) {
@@ -104,6 +119,7 @@ export function taskUsageRows(projects: Project[], days: number, projectId = '',
       const client = rowType === 'create' ? event.creationUsage?.client : statsExecutionClient(event);
       const creation = event.creationUsage;
       const turn = client === 'ai-workspace' ? creation?.turnId : undefined;
+      if (turn && discussionTurns.has(turn)) continue;
       if (!turn && (stamp < cutoff || stamp >= end.getTime())) continue;
       const usage = rowType === 'create' ? (creation?.requestedAt ? usageByRun?.[`create:${item.id}`] : event.usage)
         : Array.isArray(event.usage) && event.usage.length ? event.usage : client === 'antigravity' && run ? usageByRun?.[run] : undefined;
@@ -154,9 +170,10 @@ export function hasUnreportedAntigravityTask(projects: Project[]): boolean {
   return false;
 }
 
-export function TokenUsage({ projects, days, projectId, today, loadAntigravityUsage, loadLocalUsage, includeLocal: controlledIncludeLocal, onIncludeLocalChange }: {
+export function TokenUsage({ projects, days, projectId, today, loadAntigravityUsage, loadDiscussionUsage, loadLocalUsage, includeLocal: controlledIncludeLocal, onIncludeLocalChange }: {
   projects: Project[]; days: number; projectId: string; today: string;
   loadAntigravityUsage?: () => Promise<StatsAntigravityUsageResult>;
+  loadDiscussionUsage?: () => Promise<StatsDiscussionUsageResult>;
   loadLocalUsage?: (since: string) => Promise<StatsLocalUsageResult>;
   includeLocal?: boolean;
   onIncludeLocalChange?: (value: boolean) => void;
@@ -170,8 +187,23 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
     onIncludeLocalChange?.(value);
   };
   const [recoveredUsage, setRecoveredUsage] = useState<StatsUsageByRun>({});
+  const [discussionUsage, setDiscussionUsage] = useState<StatsDiscussionUsage[]>([]);
+  const [discussionUsageError, setDiscussionUsageError] = useState('');
   const [localUsage, setLocalUsage] = useState<StatsLocalUsageResult | null>(null);
   const since = days ? usageRangeStart(days, today).toISOString() : '';
+
+  useEffect(() => {
+    if (!loadDiscussionUsage) return;
+    let cancelled = false;
+    loadDiscussionUsage().then(result => {
+      if (cancelled) return;
+      if (result.ok) {
+        setDiscussionUsage(result.turns);
+        setDiscussionUsageError('');
+      } else setDiscussionUsageError('读取聊天讨论用量失败');
+    }).catch(() => { if (!cancelled) setDiscussionUsageError('读取聊天讨论用量失败'); });
+    return () => { cancelled = true; };
+  }, [projects, loadDiscussionUsage]);
 
   useEffect(() => {
     const hasCreationUsage = projects.some(project => project.items.some(item => item.history?.some(event => event.event === '创建' && event.creationUsage?.requestedAt)));
@@ -204,18 +236,20 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
 
   const supplemental = includeLocal && localUsage?.ok ? localUsage : null;
   const showLocal = type === 'all' && !!supplemental;
-  const rows = taskUsageRows(projects, days, projectId, supplemental?.usageByRun ?? recoveredUsage, today, type);
+  const rows = taskUsageRows(projects, days, projectId, supplemental?.usageByRun ?? recoveredUsage, today, type, discussionUsage);
   if (showLocal) rows.push(...localUsageRows(supplemental.sessions, projects, projectId, days ? localDate(new Date(since)) : '', today));
-  const groups = new Map<string, { label: string; input: number; output: number; cached: number; reasoning: number }>();
+  const groups = new Map<string, { label: string; input: number; output: number; cached: number; reasoning: number; estimated: boolean }>();
   for (const row of rows) {
     const label = group === 'model' ? `${row.model} · ${row.effort}` : group === 'project' ? row.project : `${row.project} · ${row.requirement}${row.shared ? '（共享执行）' : ''}`;
     const key = group === 'model' ? label : `${row.projectId}/${group === 'project' ? '' : row.requirement}`;
-    const sum = groups.get(key) || { label, input: 0, output: 0, cached: 0, reasoning: 0 };
+    const sum = groups.get(key) || { label, input: 0, output: 0, cached: 0, reasoning: 0, estimated: false };
     sum.input += row.input; sum.output += row.output; sum.cached += row.cached; sum.reasoning += row.reasoning;
+    sum.estimated ||= !!row.estimated;
     groups.set(key, sum);
   }
   const totals = rows.reduce((sum, row) => ({ input: sum.input + row.input, output: sum.output + row.output, cached: sum.cached + row.cached, reasoning: sum.reasoning + row.reasoning }), { input: 0, output: 0, cached: 0, reasoning: 0 });
   const total = totals.input + totals.output;
+  const estimated = rows.some(row => row.estimated);
   const ranked = [...groups].sort((a, b) => b[1].input + b[1].output - a[1].input - a[1].output);
   const largest = Math.max(1, ...ranked.map(([, sum]) => sum.input + sum.output));
   return <div className="stats-chart-block token-usage-block">
@@ -225,22 +259,24 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
       <div className="segmented" role="group" aria-label="Token 统计维度">{[['model', '模型与思考等级'], ['project', '项目'], ['requirement', '需求']].map(([id, label]) => <button type="button" key={id} aria-pressed={group === id} className={group === id ? 'on' : ''} onClick={() => setGroup(id)}>{label}</button>)}</div>
       <label className="fb-show-hidden token-local-check"><input type="checkbox" checked={includeLocal && type === 'all'} disabled={type !== 'all'} onChange={e => setIncludeLocal(e.target.checked)} />计入 Agent 本地会话</label>
     </div>
-    <p className="settings-hint">统计已采集的新建需求和需求实现用量。缓存输入、推理输出计入总量，共享用量只计一次。</p>
+    <p className="settings-hint">聊天讨论用量计入「新建需求」。缓存输入、推理输出计入总量，共享用量只计一次。</p>
+    {estimated && <p className="settings-hint">标有「约」的用量包含聊天估算值。</p>}
+    {discussionUsageError && type !== 'implement' && <p className="settings-hint" role="status">{discussionUsageError}</p>}
     {includeLocal && type === 'all' && <p className="settings-hint" role="status">{!localUsage ? '正在读取本地会话用量…' : localUsage.ok ? '本地会话按实际用量日期统计。未关联项目的会话可在「全部」项目中查看。' : localUsage.error}</p>}
     {!rows.length ? <p className="settings-hint">当前筛选范围暂无已采集用量。</p> : <>
       <div className="token-summary">
-        {[['总消耗', total, '输入 + 输出'], ['输入', totals.input, `其中缓存 ${formatTokens(totals.cached)}`], ['输出', totals.output, `其中推理 ${formatTokens(totals.reasoning)}`]].map(([label, value, hint]) => <div className="token-summary-card" key={label}><span>{label}</span><strong><TokenValue value={Number(value)} /><small>Token</small></strong><span>{hint}</span></div>)}
-        <div className="token-summary-card"><span>缓存输入占比</span><strong>{totals.input ? `${(totals.cached / totals.input * 100).toFixed(1)}%` : '—'}</strong><span title={exactTokens(totals.cached)}>已采集缓存 / 输入</span></div>
+        {[['总消耗', total, '输入 + 输出'], ['输入', totals.input, `其中缓存 ${formatTokens(totals.cached)}`], ['输出', totals.output, `其中推理 ${formatTokens(totals.reasoning)}`]].map(([label, value, hint]) => <div className="token-summary-card" key={label}><span>{label}</span><strong><TokenValue value={Number(value)} estimated={estimated} /><small>Token</small></strong><span>{hint}</span></div>)}
+        <div className="token-summary-card"><span>缓存输入占比</span><strong>{totals.input ? `${estimated ? '约 ' : ''}${(totals.cached / totals.input * 100).toFixed(1)}%` : '—'}</strong><span title={tokenLabel(totals.cached)}>已采集缓存 / 输入</span></div>
       </div>
       <TokenTrend rows={rows} days={days} includeLocal={showLocal} />
       <div className="token-ranking"><h4>{group === 'model' ? '模型与思考等级' : group === 'project' ? '项目' : '需求'}消耗排行 <span>前 {Math.min(8, ranked.length)} 项 · 合计占比</span></h4>
-        {ranked.slice(0, 8).map(([key, sum]) => { const value = sum.input + sum.output; return <div className="token-rank-row" key={key} title={`${sum.label}：${exactTokens(value)}`}>
-          <span className="token-rank-label">{sum.label}</span><span className="token-rank-track" aria-hidden="true"><span style={{ width: `${value / largest * 100}%` }} /></span><strong><TokenValue value={value} /></strong><span>{total ? `${(value / total * 100).toFixed(1)}%` : '—'}</span>
+        {ranked.slice(0, 8).map(([key, sum]) => { const value = sum.input + sum.output; return <div className="token-rank-row" key={key} title={`${sum.label}：${tokenLabel(value, sum.estimated)}`}>
+          <span className="token-rank-label">{sum.label}</span><span className="token-rank-track" aria-hidden="true"><span style={{ width: `${value / largest * 100}%` }} /></span><strong><TokenValue value={value} estimated={sum.estimated} /></strong><span>{total ? `${estimated ? '约 ' : ''}${(value / total * 100).toFixed(1)}%` : '—'}</span>
         </div>; })}
       </div>
-      <p className="settings-hint">悬停数值可查看精确 Token 数。无采集记录的日期显示 0。</p>
-      <div className="token-usage-scroll"><table className="stats-table"><thead><tr><th>{group === 'model' ? '模型 · 思考等级' : group === 'project' ? '项目' : '需求'}</th><th>输入</th><th>其中缓存</th><th>输出</th><th>其中推理</th><th>合计</th></tr></thead><tbody>{ranked.map(([key, sum]) => <tr key={key}><td>{sum.label}</td><td><TokenValue value={sum.input} /></td><td><TokenValue value={sum.cached} /></td><td><TokenValue value={sum.output} /></td><td><TokenValue value={sum.reasoning} /></td><td><TokenValue value={sum.input + sum.output} /></td></tr>)}</tbody></table></div>
-      <details><summary>采集明细与来源 · {rows.length}</summary><div className="token-usage-scroll"><table className="stats-table"><thead><tr><th>项目 / 需求</th><th>操作类型</th><th>客户端</th><th>模型</th><th>思考等级</th><th>Token（精确值）</th><th>来源</th></tr></thead><tbody>{rows.map(row => <tr key={row.key}><td>{row.project} / {row.requirement}{row.shared ? row.type === 'create' ? '（同轮生成）' : '（共享执行）' : ''}</td><td>{row.type === 'local' ? '本地会话' : usageTypes[row.type]}</td><td>{statsClientLabel(row.client)}</td><td>{row.model}</td><td>{row.effort}</td><td>{(row.input + row.output).toLocaleString('zh-CN')}</td><td>{row.source}</td></tr>)}</tbody></table></div></details>
+      <p className="settings-hint">悬停可查看完整 Token 数。无采集记录的日期显示 0。</p>
+      <div className="token-usage-scroll"><table className="stats-table"><thead><tr><th>{group === 'model' ? '模型 · 思考等级' : group === 'project' ? '项目' : '需求'}</th><th>输入</th><th>其中缓存</th><th>输出</th><th>其中推理</th><th>合计</th></tr></thead><tbody>{ranked.map(([key, sum]) => <tr key={key}><td>{sum.label}</td><td><TokenValue value={sum.input} estimated={sum.estimated} /></td><td><TokenValue value={sum.cached} /></td><td><TokenValue value={sum.output} estimated={sum.estimated} /></td><td><TokenValue value={sum.reasoning} /></td><td><TokenValue value={sum.input + sum.output} estimated={sum.estimated} /></td></tr>)}</tbody></table></div>
+      <details><summary>采集明细与来源 · {rows.length}</summary><div className="token-usage-scroll"><table className="stats-table"><thead><tr><th>项目 / 需求</th><th>操作类型</th><th>客户端</th><th>模型</th><th>思考等级</th><th>Token</th><th>来源</th></tr></thead><tbody>{rows.map(row => <tr key={row.key}><td>{row.project} / {row.requirement}{row.shared ? row.type === 'create' ? '（同轮生成）' : '（共享执行）' : ''}</td><td>{row.type === 'local' ? '本地会话' : usageTypes[row.type]}</td><td>{statsClientLabel(row.client)}</td><td>{row.model}</td><td>{row.effort}</td><td>{row.estimated ? '约 ' : ''}{(row.input + row.output).toLocaleString('zh-CN')}</td><td>{row.source}</td></tr>)}</tbody></table></div></details>
     </>}
   </div>;
 }
