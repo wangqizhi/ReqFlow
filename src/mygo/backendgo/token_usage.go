@@ -101,16 +101,30 @@ func codexTaskUsage(root, session, start string, sample ...*creationUsageSample)
 	}
 	var file string
 	for day := searchFrom; !day.After(today); day = day.AddDate(0, 0, 1) {
-		matches, _ := filepath.Glob(filepath.Join(codexHome, "sessions", day.Format("2006"), day.Format("01"), day.Format("02"), "*"+session+".jsonl"))
+		matches := codexSessionFiles(filepath.Join(codexHome, "sessions", day.Format("2006"), day.Format("01"), day.Format("02")), session)
 		if len(matches) == 1 {
 			file = matches[0]
 			break
+		}
+	}
+	if file == "" && len(sample) > 0 {
+		if matches := codexSessionFiles(filepath.Join(codexHome, "archived_sessions"), session); len(matches) == 1 {
+			file = matches[0]
 		}
 	}
 	if file == "" {
 		return nil
 	}
 	return readCodexTaskUsage(file, root, session, since, sample...)
+}
+
+func codexSessionFiles(dir, session string) []string {
+	plain, _ := filepath.Glob(filepath.Join(dir, "*"+session+".jsonl"))
+	if len(plain) > 0 {
+		return plain
+	}
+	compressed, _ := filepath.Glob(filepath.Join(dir, "*"+session+".jsonl.zst"))
+	return compressed
 }
 
 func readCodexTaskUsage(file, root, session string, since time.Time, sample ...*creationUsageSample) []any {
@@ -204,7 +218,8 @@ func readCodexUsage(file string) codexUsageLog {
 		if event["type"] != "event_msg" || payload["type"] != "token_count" {
 			return
 		}
-		totals := coreMap(coreMap(payload["info"])["total_token_usage"])
+		info := coreMap(payload["info"])
+		totals := coreMap(info["total_token_usage"])
 		if !coreSafeInt(totals["input_tokens"]) || !coreSafeInt(totals["output_tokens"]) || stamp.IsZero() {
 			return
 		}
@@ -215,10 +230,23 @@ func readCodexUsage(file string) codexUsageLog {
 			delta[i] = current[i] - previous[i]
 			valid = valid && delta[i] >= 0
 		}
+		firstTotal := !baseline
+		// An older session may have a cumulative baseline outside the attribution
+		// window. The event's last usage gives the actual first response delta.
+		if !baseline {
+			last := coreMap(info["last_token_usage"])
+			if coreSafeInt(last["input_tokens"]) && coreSafeInt(last["output_tokens"]) {
+				counts := [4]int64{coreNum(last["input_tokens"]), coreNum(last["output_tokens"]), coreNum(last["cached_input_tokens"]), coreNum(last["reasoning_output_tokens"])}
+				if counts[0] > 0 || counts[1] > 0 {
+					valid = valid && counts[0] >= 0 && counts[1] >= 0 && counts[2] >= 0 && counts[3] >= 0 && counts[0] <= current[0] && counts[1] <= current[1]
+					delta, firstTotal = counts, false
+				}
+			}
+		}
 		if valid && model != "" && (delta[0] > 0 || delta[1] > 0) && delta[2] <= delta[0] && delta[3] <= delta[1] {
 			log.steps = append(log.steps, codexUsageStep{
 				localUsageStep: localUsageStep{at: stamp, model: model, effort: effort, input: delta[0], output: delta[1], cached: delta[2], reasoning: delta[3]},
-				firstTotal:     !baseline,
+				firstTotal:     firstTotal,
 			})
 		}
 		previous = current

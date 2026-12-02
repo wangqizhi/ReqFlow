@@ -348,7 +348,7 @@ func smokeUI(w *mygo.Window, path string, native *nativeHost) {
 		result = map[string]any{"ok": false, "error": err.Error()}
 	}
 	if aiOnly {
-		checkAIWorkspaceLayouts(ctx, w, path, result)
+		checkAIWorkspaceLayouts(ctx, w, path, result, native)
 		mygo.App.Quit()
 		return
 	}
@@ -692,12 +692,12 @@ func smokeUI(w *mygo.Window, path string, native *nativeHost) {
 				_ = os.WriteFile(contentName+".png", png, 0600)
 			}
 		}
-		checkAIWorkspaceLayouts(ctx, w, path, result)
+		checkAIWorkspaceLayouts(ctx, w, path, result, native)
 	}
 	mygo.App.Quit()
 }
 
-func checkAIWorkspaceLayouts(ctx context.Context, w *mygo.Window, path string, result any) {
+func checkAIWorkspaceLayouts(ctx context.Context, w *mygo.Window, path string, result any, native *nativeHost) {
 	report, ok := result.(map[string]any)
 	if !ok || report["error"] != nil {
 		_ = writeReport(path, result)
@@ -718,7 +718,107 @@ func checkAIWorkspaceLayouts(ctx context.Context, w *mygo.Window, path string, r
 		}
 	}
 	report["aiWorkspaceLayouts"] = layouts
+	windowCheck, err := checkDetachedAIWorkspace(ctx, w, native)
+	report["aiWorkspaceWindow"] = windowCheck
+	if err != nil {
+		report["aiWorkspaceWindow"] = map[string]any{"ok": false, "error": err.Error()}
+		report["ok"] = false
+	}
 	_ = writeReport(path, report)
+}
+
+func checkDetachedAIWorkspace(ctx context.Context, main *mygo.Window, native *nativeHost) (any, error) {
+	project, err := main.Page().EvalContext(ctx, `(async()=>{
+      const workspace=await window.reqflow.getWorkspace();
+      const project=workspace.state.projects.find(p=>p.name==='发布终端UI检查');
+      if(!project)throw Error('Missing project fixture');
+      const result=await window.reqflow.openAIWorkspace(project.id);
+      if(!result.ok)throw Error(result.error);
+      return project.id;
+    })()`)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := project.(string)
+	currentWindow := func() *mygo.Window {
+		var child *mygo.Window
+		mygo.RunOnMain(func() { child = native.aiWorkspaces[id] })
+		return child
+	}
+	child := currentWindow()
+	if child == nil || child == main {
+		return nil, errors.New("AI workbench did not open a separate native window")
+	}
+	defer func() { _, _ = native.call("ai-workspace.close", []any{id}) }()
+	waitForInput := `(async()=>{
+      const until=Date.now()+5000;
+      while(Date.now()<until){
+        const field=document.querySelector('.ai-chat-compose textarea');
+        if(field&&!field.readOnly)return field.value;
+        await new Promise(r=>setTimeout(r,30));
+      }
+      throw Error('AI workbench did not restore its session');
+    })()`
+	ready := func(window *mygo.Window) (any, error) {
+		return window.Page().EvalContext(ctx, waitForInput)
+	}
+	// A newly created WebView may still be navigating to its application page.
+	if _, err := ready(child); err != nil {
+		return nil, err
+	}
+	child.Maximize()
+	if !child.IsMaximized() {
+		return nil, errors.New("AI window could not maximize")
+	}
+	if _, err := native.call("ai-workspace.open", []any{id}); err != nil || child != currentWindow() || !child.IsMaximized() {
+		return nil, errors.New("opening the same project did not preserve the maximized AI window")
+	}
+	child.Unmaximize()
+	if child.IsMaximized() {
+		return nil, errors.New("AI window could not restore")
+	}
+	for _, size := range [][2]int{{1440, 900}, {1280, 720}, {780, 720}} {
+		child.SetSize(size[0], size[1])
+		time.Sleep(150 * time.Millisecond)
+		value, err := child.Page().EvalContext(ctx, fmt.Sprintf(`(()=>{
+          const narrow=!!document.querySelector('.ai-workspace-tabs');
+          const chat=document.querySelector('.ai-chat');
+          const candidates=document.querySelector('.ai-candidate-pane');
+          const within=el=>el.getBoundingClientRect().bottom<=innerHeight;
+          return narrow===%t && within(chat.querySelector('.ai-send')) && within(candidates.querySelector('.ai-candidate-footer')) &&
+            (narrow ? candidates.inert : chat.getBoundingClientRect().right<candidates.getBoundingClientRect().left);
+        })()`, size[0] < 860))
+		if err != nil || value != true {
+			return nil, fmt.Errorf("AI window layout failed at %dx%d: %v", size[0], size[1], err)
+		}
+	}
+	const draft = "原生窗口关闭时保存草稿"
+	if _, err := child.Page().EvalContext(ctx, `(()=>{
+      const field=document.querySelector('.ai-chat-compose textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'`+draft+`');
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`); err != nil {
+		return nil, err
+	}
+	child.Close()
+	for deadline := time.Now().Add(5 * time.Second); !child.IsDestroyed(); {
+		if time.Now().After(deadline) {
+			return nil, errors.New("AI window failed to close independently")
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if main.IsDestroyed() {
+		return nil, errors.New("closing the AI window also closed the main window")
+	}
+	if _, err := native.call("ai-workspace.open", []any{id}); err != nil {
+		return nil, err
+	}
+	if reopened := currentWindow(); reopened != nil {
+		if input, err := ready(reopened); err == nil && input == draft {
+			return map[string]any{"ok": true, "maximized": true, "draftRestored": true}, nil
+		}
+	}
+	return nil, errors.New("AI workbench did not restore the draft saved when closing")
 }
 
 func portableExecutable(name string) bool {

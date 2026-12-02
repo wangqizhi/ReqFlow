@@ -2,19 +2,28 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { defaultChatContextTokens, type AIDraft } from '../core/ai';
 import { chatModelLabel, chatSources, type ChatCandidate as Draft, type ChatHistoryEntry, type ChatImage as Image, type ChatMessage as Message, type ChatSource, type ChatSourceCounts, type ChatSubmissionReceipt } from '../core/ai-chat';
 import { candidateKinds, editCandidate, mergeCandidateReply, resolveCandidateReview } from '../core/ai-candidate-review';
-import type { Item, Project } from '../core/domain';
+import { projectConcurrencyToken, type Item, type Project } from '../core/domain';
 import { bridge } from './api';
 import { useAIChatSession } from './ai-chat-session';
 import { AICandidatePanel } from './ai-candidate-panel';
 import { ChevronDown, FileText, History, ImageIcon, RefreshCw, Terminal, Wand, X } from './icons';
 import { renderMarkdown } from './markdown';
+import { itemExecuting } from './agent-session';
 
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const toolActions = { create: '新增候选', update: '修改候选', list: '查看候选' };
 const contextRefreshMs = 25 * 60 * 1000;
 const narrowWindow = '(max-width: 860px)';
+const progressLabels: Record<string, string> = {
+  context: '正在准备上下文…', request: '等待模型响应…', response: '模型正在生成回复…',
+  reasoning: '思考摘要', reply: '正在撰写回复…', tools: '正在整理需求建议…',
+  draft: '正在补充需求建议…', retry: '正在切换兼容模式…',
+};
 
-function ChatMessage({ message, reveal }: { message: Message; reveal?(id: string, revision?: string): void }) {
+function ChatMessage({ message, reveal, proposals, addProposal, disabled }: {
+  message: Message; reveal?(id: string, revision?: string): void;
+  proposals?: Map<string, Draft['item']>; addProposal?(id: string): void; disabled?: boolean;
+}) {
   const [source, setSource] = useState(false);
   if (message.role === 'user') return <article className="ai-discussion user" aria-label="你的消息">
     {message.interrupted && <p className="settings-hint">此消息未收到回复</p>}
@@ -50,15 +59,22 @@ function ChatMessage({ message, reveal }: { message: Message; reveal?(id: string
           void bridge.openExternal(link.href);
         }} />)}
     {!!message.changes?.length && <div className="ai-chat-changes" aria-label="候选需求变更">
-      <strong>候选需求已同步 · {message.changes.length} 条</strong>
-      {message.changes.map(({ action, item, candidateId, revisionId }, index) => reveal && candidateId
-        ? <button type="button" className="btn sm ai-chat-change-link" key={index} onClick={() => reveal(candidateId, revisionId)}><span>{action}</span> {item.title || '未命名候选需求'}</button>
-        : <details key={index}>
-        <summary><span>{action}</span> {item.title || '未命名候选需求'}</summary>
-        <p>{candidateKinds[item.type]} · {item.priority}</p>
-        <p>{item.body}</p>
-        {item.criteria.some(Boolean) && <ul>{item.criteria.filter(Boolean).map((criterion, n) => <li key={n}>{criterion}</li>)}</ul>}
-      </details>)}
+      <strong>{message.changes.some(change => change.proposal) ? '需求建议' : '候选需求变更'}</strong>
+      {message.changes.map(({ action, item, candidateId, revisionId, proposal }, index) => {
+        const available = proposal && candidateId ? proposals?.get(candidateId) : undefined;
+        const detail = available || item;
+        const title = detail.title || '未命名候选需求';
+        if (reveal && candidateId && !available) return <button type="button" className="btn sm ai-chat-change-link" key={index} onClick={() => reveal(candidateId, proposal ? undefined : revisionId)}><span>{proposal ? '查看候选' : action}</span> {title}</button>;
+        return <div className="ai-chat-proposal" key={index}>
+          <details>
+            <summary>{title}</summary>
+            <p>{candidateKinds[detail.type]} · {detail.priority}</p>
+            <p>{detail.body}</p>
+            {detail.criteria.some(Boolean) && <ul>{detail.criteria.filter(Boolean).map((criterion, n) => <li key={n}>{criterion}</li>)}</ul>}
+          </details>
+          {available && addProposal && <button type="button" className="btn sm" aria-label={`加入候选：${title}`} disabled={disabled} onClick={() => addProposal(available.id)}>加入候选</button>}
+        </div>;
+      })}
     </div>}
   </article>;
 }
@@ -117,10 +133,61 @@ function ChatHistory({ project }: { project: string }) {
   </div>;
 }
 
-export function AIRequirements({ project, onClose, insert, openPool, statusLabel }: {
-  project: Project; onClose(): void;
+export function AIRequirementsWindow({ id }: { id: string }) {
+  const [project, setProject] = useState<Project>();
+  const [status, setStatus] = useState('正在加载项目…');
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const result = await bridge.getWorkspace();
+        if (!result.ok) throw Error(result.error);
+        const next = result.state.projects.find(value => value.id === id);
+        if (active) {
+          setProject(next);
+          if (!next) setStatus('未找到该项目，可能已被删除');
+        }
+      } catch (error) { if (active) setStatus((error as Error).message); }
+    };
+    void load();
+    window.addEventListener('focus', load);
+    return () => { active = false; window.removeEventListener('focus', load); };
+  }, [id]);
+  if (!project) return <div className="browser-window-loading" role="status">{status}</div>;
+
+  return <AIRequirements project={project} standalone
+    onClose={async () => {
+      const result = await bridge.closeAIWorkspace?.(id);
+      if (!result?.ok) throw Error(result?.error || '无法关闭工作台');
+    }}
+    insert={async (session, items) => {
+      const latest = await bridge.getWorkspace();
+      if (!latest.ok) throw Error(latest.error);
+      const target = latest.state.projects.find(value => value.id === id);
+      if (!target) throw Error('项目已不存在');
+      const result = await bridge.apply({ op: 'aiCandidateSubmit', project: id, chatSession: session,
+        items: items.map(item => ({ ...item, criteria: item.criteria.join('\n') })),
+        expectedVersion: latest.version, expectedProjectVersions: { [id]: target.revision || 0 },
+        expectedProjectSignatures: { [id]: await projectConcurrencyToken(target) },
+      });
+      if (!result.ok) throw Error(`${result.error}。候选和勾选已保留，可以重试。`);
+      const updated = result.state.projects.find(value => value.id === id);
+      const receipts = items.map(item => updated?.aiCandidateReceipts?.[`${session}/${item.id}`]);
+      if (!updated || receipts.some(receipt => !receipt)) throw Error('未收到入池编号，候选已保留，可以重试。');
+      setProject(updated);
+      return receipts as ChatSubmissionReceipt[];
+    }}
+    openPool={async receipt => {
+      const result = await bridge.openAIWorkspacePool?.(id, receipt);
+      if (!result?.ok) throw Error(result?.error || '无法定位需求池');
+    }}
+    statusLabel={item => item.archived ? '已归档' : itemExecuting(item) ? '执行中' : ({ pending_verification: '待验证', ready: '待执行', in_progress: '待开发' }[item.status] || item.status)} />;
+}
+
+export function AIRequirements({ project, standalone, onClose, insert, openPool, statusLabel }: {
+  project: Project; standalone?: boolean; onClose(): void | Promise<void>;
   insert(session: string, items: Draft['item'][]): Promise<ChatSubmissionReceipt[]>;
-  openPool(receipt: ChatSubmissionReceipt): void;
+  openPool(receipt: ChatSubmissionReceipt): void | Promise<void>;
   statusLabel(item: Item): string;
 }) {
   const { draft, sources, setSources, ready, warning, edit, persist, flush } = useAIChatSession(project.id);
@@ -140,6 +207,9 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
   const [focus, setFocus] = useState<{ field?: keyof AIDraft; revision?: string }>();
   const [narrow, setNarrow] = useState(() => matchMedia(narrowWindow).matches);
   const [capacity, setCapacity] = useState(defaultChatContextTokens);
+  const [requestId, setRequestId] = useState('');
+  const [progress, setProgress] = useState<{ phase?: string; text?: string }>({});
+  const progressLine = useRef<HTMLSpanElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const history = useRef<HTMLDivElement>(null);
@@ -153,6 +223,7 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
   const imageRead = useRef(false);
   const composing = useRef(false);
   const selected = drafts.filter(draft => draft.selected).map(draft => draft.item);
+  const proposals = new Map(draft.proposals?.map(candidate => [candidate.item.id, candidate.item]));
   const sending = action === 'send';
   const conversation = outgoing ? [...messages, { ...outgoing, interrupted: !sending }] : messages;
   const recent = messages.filter(message => !message.interrupted);
@@ -168,6 +239,26 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
     active.current = true;
     return () => { active.current = false; };
   }, []);
+
+  useEffect(() => {
+    if (!requestId || !bridge.getAIRequirementProgress) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const next = await bridge.getAIRequirementProgress!(requestId);
+        if (alive && next.phase) setProgress(next);
+      } catch { /* The reply can still complete without progress updates. */ }
+      if (alive) timer = setTimeout(poll, 250);
+    }
+    void poll();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [requestId]);
+
+  useLayoutEffect(() => {
+    const line = progressLine.current;
+    if (line) line.scrollLeft = line.scrollWidth;
+  }, [progress]);
 
   useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -247,8 +338,13 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
       else void close();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, confirmation, showHistory, preview, draft, action, readingImages]);
+    const nativeClose = (event: Event) => { event.preventDefault(); void close(); };
+    if (standalone) window.addEventListener('reqflow-ai-close', nativeClose);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('reqflow-ai-close', nativeClose);
+    };
+  }, [onClose, standalone, confirmation, showHistory, preview, draft, action, readingImages]);
   useLayoutEffect(() => {
     if (history.current && followHistory.current) history.current.scrollTop = history.current.scrollHeight;
   }, [messages, sending]);
@@ -274,8 +370,7 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
       setClosing(true);
       try {
         await flush();
-        active.current = false;
-        onClose();
+        await onClose();
       } catch (error) {
         closingRef.current = false;
         setClosing(false);
@@ -285,7 +380,7 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
     }
     await run('save', async () => {
       await flush();
-      onClose();
+      await onClose();
     });
   }
 
@@ -343,6 +438,11 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
     if (locked.current || closingRef.current || imageRead.current || !ready || !bridge.aiRequirements || !context || !sendable) return;
     autoSend.current = false;
     await run('send', async () => {
+      const id = crypto.randomUUID();
+      const available = Math.max(0, 20 - drafts.length);
+      const visibleDrafts = available ? [...drafts, ...(draft.proposals || []).slice(-available)] : drafts;
+      setProgress({ phase: 'context' });
+      setRequestId(id);
       scrollToLatest();
       const message: Message = { role: 'user', content: input.trim(), images: sources.images === false ? [] : images, time: new Date().toISOString() };
       const previous = outgoing ? [...messages, { ...outgoing, interrupted: true }] : messages;
@@ -354,7 +454,7 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
         try {
           await flush();
           const request = (token: string) => bridge.aiRequirements!(project.id, 'chat', message.content, discussion,
-            attached.map(image => image.url), images.length ? 'current' : 'previous', drafts.map(draft => draft.item), token);
+            attached.map(image => image.url), images.length ? 'current' : 'previous', visibleDrafts.map(({ item: { creationUsage: _, ...item } }) => item), token, id);
           // REQ-320：上下文过期时自动重新准备并重发一次，不要求手动刷新来源。
           const token = Date.now() - context.time > contextRefreshMs ? await freshContext() : context.token;
           let response = await request(token);
@@ -368,6 +468,8 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
             return { outgoing: undefined, input: message.content, images: message.images?.length ? message.images : current.images };
           });
           throw Error(`${(error as Error).message}。下一条消息会留在输入框，请确认后手动发送。`);
+        } finally {
+          setRequestId('');
         }
       })();
       if (!active.current || closingRef.current) return;
@@ -376,10 +478,20 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
       const reported = result.usage;
       if (reported) setCapacity(reported.capacity);
       edit(current => {
-        const revision = result.items ? mergeCandidateReply(drafts, current.drafts, result.items, replyTime) : undefined;
+        const existing = new Set(current.drafts.map(candidate => candidate.item.id));
+        const revision = result.items ? mergeCandidateReply(visibleDrafts, [...current.drafts, ...(current.proposals || [])], result.items, replyTime) : undefined;
+        const changes = revision?.changes.map(change => change.candidateId && !existing.has(change.candidateId) ? { ...change, proposal: true } : change);
+        const generatedIds = new Set(changes?.filter(change => change.proposal && change.action === '新增').map(change => change.candidateId));
+        const model = result.model?.model;
+        const creationUsage = reported && !reported.estimated && model ? {
+          turnId: id, model, reasoningEffort: result.model?.reasoningEffort, inputTokens: reported.inputTokens, outputTokens: reported.outputTokens,
+        } : undefined;
         turn = [message, { role: 'assistant', content: result.reply || '', reasoning: result.reasoning, toolCalls: result.toolCalls,
-          changes: revision?.changes, sourceCounts: result.sourceCounts, model: result.model, time: replyTime }];
-        return { outgoing: undefined, messages: [...previous, ...turn], drafts: revision?.drafts || current.drafts,
+          changes, sourceCounts: result.sourceCounts, model: result.model, time: replyTime }];
+        return { outgoing: undefined, messages: [...previous, ...turn],
+        drafts: revision?.drafts.filter(candidate => existing.has(candidate.item.id)) || current.drafts,
+        proposals: revision?.drafts.filter(candidate => !existing.has(candidate.item.id)).map(candidate => generatedIds.has(candidate.item.id) && creationUsage
+          ? { ...candidate, item: { ...candidate.item, creationUsage } } : candidate) || current.proposals,
         usage: reported ? {
           contextTokens: reported.contextTokens, tps: reported.tps, estimated: reported.estimated,
           inputTokens: (usage?.inputTokens ?? 0) + reported.inputTokens,
@@ -404,6 +516,19 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
     edit(current => ({ drafts: current.drafts.map(draft => draft.item.id === id ? editCandidate(draft, patch) : draft) }));
   }
 
+  function addProposal(id: string) {
+    if (locked.current) return;
+    if (drafts.length >= 20) { setError('候选区最多保留 20 条，请先处理已有候选。'); return; }
+    edit(current => {
+      const item = current.proposals?.find(candidate => candidate.item.id === id)?.item;
+      if (!item) return {};
+      return { activeCandidate: id, drafts: [...current.drafts, { item, selected: true }],
+        proposals: current.proposals?.filter(candidate => candidate.item.id !== id) };
+    });
+    setFocus(undefined);
+    setError('');
+  }
+
   function selectCandidate(id: string, target?: typeof focus) {
     if (!drafts.some(candidate => candidate.item.id === id)) {
       setError('这条候选已入池或已删除。');
@@ -424,7 +549,7 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
   const chatHidden = showHistory || (narrow && pane !== 'chat');
   const candidatesHidden = showHistory || (narrow && pane !== 'candidates');
 
-  return <div className="overlay"><div className="dialog ai-requirements-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="ai-requirements-title"
+  return <div className={standalone ? 'ai-workspace-window' : 'overlay'}><div className="dialog ai-requirements-dialog" ref={dialog} role={standalone ? 'main' : 'dialog'} aria-modal={standalone ? undefined : true} aria-labelledby="ai-requirements-title"
     onKeyDown={event => {
       if (event.key !== 'Tab') return;
       const stops = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button, input, textarea, a[href], summary, [tabindex]'))
@@ -445,7 +570,7 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
       <div className="ai-chat-actions">
         <button type="button" ref={historyToggle} className="btn sm" disabled={!!action} onClick={() => { setConfirmation(''); setShowHistory(!showHistory); }}><History />{showHistory ? '返回会话' : '聊天历史'}</button>
         <button type="button" className="btn sm ai-chat-discard" disabled={disabled || !hasDraft || showHistory} onClick={() => setConfirmation('discard')}>放弃草稿…</button>
-        <button className="icon-btn" aria-label="关闭 AI 需求" disabled={closeDisabled} onClick={() => void close()}><X /></button>
+        {!standalone && <button className="icon-btn" aria-label="关闭 AI 需求" disabled={closeDisabled} onClick={() => void close()}><X /></button>}
       </div>
     </div>
     {narrow && !showHistory && <div className="segmented ai-workspace-tabs" role="group" aria-label="工作区视图">
@@ -487,10 +612,12 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
             setAway(!followHistory.current);
           }}>
           {!conversation.length && <div className="ai-chat-intro"><span><Wand size={20} /></span><strong>{ready ? '从一个想法开始' : '正在恢复会话…'}</strong><p>描述要解决的问题，或针对项目提出修改意见。</p></div>}
-          {conversation.map((message, index) => <ChatMessage key={index} message={message} reveal={(id, revision) => selectCandidate(id, { revision })} />)}
-          {sending && <p className="ai-chat-waiting" role="status"><RefreshCw size={16} />正在检查上下文并生成回复，超限时会压缩历史…</p>}
+          {conversation.map((message, index) => <ChatMessage key={index} message={message} proposals={proposals} addProposal={addProposal} disabled={disabled} reveal={(id, revision) => selectCandidate(id, { revision })} />)}
         </div>
         {away && <button type="button" className="btn sm ai-chat-latest" onClick={scrollToLatest}><ChevronDown />回到最新</button>}
+        {sending && <div className="ai-chat-waiting"><RefreshCw size={16} /><span role="status">{progressLabels[progress.phase || 'context']}</span>
+          {progress.text && <span className="ai-chat-progress-line" ref={progressLine}>{progress.text}</span>}
+        </div>}
         <form className="ai-chat-compose" onSubmit={e => { e.preventDefault(); sendOrQueue(); }}>
           <label className="field"><span className="visually-hidden">消息</span>
             <textarea ref={composer} rows={2} maxLength={20000} readOnly={composerDisabled} value={input} placeholder={sending ? '可编辑下一条消息' : '输入想法、问题或修改意见'}
@@ -551,7 +678,7 @@ export function AIRequirements({ project, onClose, insert, openPool, statusLabel
         })}
         openPool={receipt => void run('save', async () => {
           await flush();
-          openPool(receipt);
+          await openPool(receipt);
         })} />
     </div>
     </div>

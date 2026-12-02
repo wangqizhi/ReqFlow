@@ -900,6 +900,15 @@ func coreSubmitChatCandidates(project map[string]any, session string, list []any
 		}
 		action := map[string]any{"title": coreString(item["title"]), "body": body, "criteria": coreString(item["criteria"]),
 			"type": item["type"], "priority": item["priority"]}
+		if usage := coreMap(item["creationUsage"]); len(usage) > 0 {
+			turn := coreString(usage["turnId"])
+			if !coreChatSubmissionID.MatchString(turn) {
+				return errors.New("生成需求的用量标识无效")
+			}
+			action["creationUsage"] = map[string]any{"client": "ai-workspace", "turnId": turn}
+			action["usage"] = []any{map[string]any{"source": "provider-report", "model": usage["model"], "reasoningEffort": usage["reasoningEffort"],
+				"inputTokens": usage["inputTokens"], "outputTokens": usage["outputTokens"]}}
+		}
 		if err := coreApplyItem(next, action, now); err != nil {
 			return err
 		}

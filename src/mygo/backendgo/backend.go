@@ -27,6 +27,7 @@ type Backend struct {
 	mu                                                     sync.Mutex
 	aiSessions                                             map[string]string
 	aiRequirementContexts                                  map[string]preparedRequirementContext
+	aiRequirementProgress                                  sync.Map
 	gitProgress                                            map[string]*gitProgress
 	desktopLogMu                                           sync.Mutex
 	desktopLogPending                                      []any
@@ -404,6 +405,18 @@ func (b *Backend) Invoke(ctx context.Context, channel string, args []any) (resul
 	case "app:showDataFile":
 		_, e := desktopNative(b, "showItemInFolder", b.Workspace.DataFile())
 		return desktopOK(nil), e
+	case "ai-workspace:open", "ai-workspace:close", "ai-workspace:pool":
+		id := desktopText(args, 0)
+		if id == "" {
+			return nil, errors.New("项目 ID 不能为空")
+		}
+		if channel == "ai-workspace:open" {
+			if _, err := b.desktopProject(id); err != nil {
+				return nil, err
+			}
+		}
+		_, err := desktopNative(b, strings.Replace(channel, ":", ".", 1), args...)
+		return desktopOK(nil), err
 	case "browser:open", "browser:close", "browser:maximize":
 		id := desktopText(args, 0)
 		if id == "" {

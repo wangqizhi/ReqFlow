@@ -53,6 +53,28 @@ func TestCreationUsageDeduplicatesPreciseSessionSample(t *testing.T) {
 	}
 }
 
+func TestCreationUsageReadsArchivedCodexLastResponse(t *testing.T) {
+	home, project := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	archive := filepath.Join(home, "archived_sessions")
+	if err := os.MkdirAll(archive, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	stamp := now.Add(-time.Second).Format(time.RFC3339Nano)
+	writeUsageLines(t, filepath.Join(archive, "rollout-fixture-exact.jsonl.zst"), true,
+		map[string]any{"type": "session_meta", "timestamp": now.Add(-time.Hour).Format(time.RFC3339Nano), "payload": map[string]any{"id": "exact", "cwd": project}},
+		map[string]any{"type": "turn_context", "timestamp": stamp, "payload": map[string]any{"model": "test-model"}},
+		map[string]any{"type": "event_msg", "timestamp": stamp, "payload": map[string]any{"type": "token_count", "info": map[string]any{
+			"total_token_usage": map[string]any{"input_tokens": 1017, "output_tokens": 120},
+			"last_token_usage":  map[string]any{"input_tokens": 17, "output_tokens": 4},
+		}}})
+	rows, at := readCreationUsage(map[string]any{"client": "codex", "sessionId": "exact", "cwd": project, "requestedAt": now.Format(time.RFC3339Nano)})
+	if in, _, out := usageTotals(rows); in != 17 || out != 4 || !at.Equal(now.Add(-time.Second)) {
+		t.Fatalf("unexpected archived response usage: %v at %v", rows, at)
+	}
+}
+
 func TestAntigravityCreationUsageRequiresMatchingReceipt(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ANTIGRAVITY_DATA_DIR", "")

@@ -14,7 +14,7 @@ export type ChatModelInfo = { provider: string; model: string; kind?: 'api' | 'c
 export const chatModelLabel = (info: ChatModelInfo) => [info.provider, info.model].filter(Boolean).join(' / ') + (info.reasoningEffort ? ` · ${info.reasoningEffort}` : '');
 export type ChatMessage = {
   role: 'user' | 'assistant'; content: string; time?: string; images?: ChatImage[]; reasoning?: string; model?: ChatModelInfo;
-  toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft; candidateId?: string; revisionId?: string }[]; sourceCounts?: ChatSourceCounts;
+  toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft; candidateId?: string; revisionId?: string; proposal?: boolean }[]; sourceCounts?: ChatSourceCounts;
   interrupted?: boolean;
 };
 export type ChatReviewField =
@@ -22,12 +22,14 @@ export type ChatReviewField =
   | { field: 'criteria'; before: string[]; after: string[] };
 export type ChatFieldChange = ChatReviewField & { state: 'applied' | 'conflict' | 'superseded' | 'kept' };
 export type ChatCandidateReview = { id: string; time: string; fields: ChatFieldChange[] };
-export type ChatCandidate = { item: AIDraft & { id: string }; selected: boolean; reviews?: ChatCandidateReview[] };
+export type ChatCandidateItem = AIDraft & { id: string; creationUsage?: { turnId: string; model: string; reasoningEffort?: string; inputTokens: number; outputTokens: number } };
+export type ChatCandidate = { item: ChatCandidateItem; selected: boolean; reviews?: ChatCandidateReview[] };
 export type ChatSubmissionReceipt = { id: string; number: string };
 export type ChatDraft = {
   id: string; input: string; images: ChatImage[]; messages: ChatMessage[]; drafts: ChatCandidate[];
   outgoing?: ChatMessage; queued?: boolean; usage?: ChatUsage;
   activeCandidate?: string; submittedItems?: ChatSubmissionReceipt[];
+  proposals?: ChatCandidate[];
 };
 export type ChatUsage = {
   contextTokens: number; inputTokens: number; outputTokens: number; tps: number; estimated: boolean;

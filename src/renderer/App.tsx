@@ -21,6 +21,7 @@ import { ProjectBrowser } from './browser';
 import { SettingsPage, settingsTabs, type SettingsPageHandle } from './settings';
 import { GuidanceField, FileMentionTextarea } from './guide-fields';
 import { AIRequirements } from './ai-requirements';
+import type { ChatSubmissionReceipt } from '../core/ai-chat';
 import { ProjectCreate } from './project-create';
 import { ProjectManager } from './project-manager';
 import { SSHDirectory, isSSH } from './ssh-directory';
@@ -196,6 +197,7 @@ export default function App() {
     };
   }, [newMenu]);
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiPoolTarget, setAIPoolTarget] = useState<string>();
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
   const [publishScript, setPublishScript] = useState(''); // 发布脚本相对路径（REQ-070），空串表示未检测到
   const [contextWizard, setContextWizard] = useState(false);
@@ -356,6 +358,41 @@ export default function App() {
     setPublishConfirm(false); setPublishScript('');
     void load({ quiet: true }); // REQ-076：切换项目时立即刷新 flow 状态
   }
+
+  async function openAIWorkspace() {
+    setNewMenu(false);
+    if (!p) return;
+    if (!bridge.openAIWorkspace) { setAiOpen(true); return; }
+    try {
+      const result = await bridge.openAIWorkspace(p.id);
+      if (!result.ok) throw Error(result.error || '无法打开 AI 需求工作台');
+    } catch (error) { notify((error as Error).message, 'err'); }
+  }
+
+  function locateAIPoolItem(project: string, receipt: ChatSubmissionReceipt) {
+    switchProject(project);
+    setTabState('feature');
+    setQuery(receipt.number);
+    setAIPoolTarget(receipt.id);
+  }
+
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const [project, receipt] = (event as CustomEvent<[string, ChatSubmissionReceipt]>).detail;
+      locateAIPoolItem(project, receipt);
+    };
+    window.addEventListener('reqflow-ai-pool', receive);
+    return () => window.removeEventListener('reqflow-ai-pool', receive);
+  }, []);
+
+  useEffect(() => {
+    if (!aiPoolTarget) return;
+    const card = document.querySelector<HTMLElement>(`[data-requirement-id="${CSS.escape(aiPoolTarget)}"]`);
+    if (!card) return;
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: 'center' });
+    setAIPoolTarget(undefined);
+  }, [aiPoolTarget, data, mode, pid, tab, query]);
 
   // 浏览项目：未关联目录先弹出系统目录选择框，关联后打开文件浏览器
   async function browseProject() {
@@ -1361,7 +1398,7 @@ export default function App() {
                 <Play size={16} />运行
               </button>
             )}
-            <div className="new-requirement-split" ref={newMenuRef} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setNewMenu(false); }}><button className="btn primary" title={shortcuts.newRequirement ? `记录新需求 (${shortcuts.newRequirement})` : '记录新需求'} onClick={() => edit()}><Plus size={17} />记录新需求</button><button className="btn primary" aria-label="选择记录需求方式" aria-expanded={newMenu} onClick={() => setNewMenu(!newMenu)}><ChevronDown size={17} /></button>{newMenu && <div className="new-requirement-menu"><button type="button" onClick={() => { setNewMenu(false); setAiOpen(true); }}>AI 需求</button><button type="button" onClick={() => { setNewMenu(false); setContextFeature(''); setContextWizard(true); }}>功能转上下文</button><button type="button" onClick={editBaseline} title="按模板生成检查 .gitignore、输出目录与 scripts/ 脚本的基线需求">基线需求</button>{!publishScript && <button type="button" onClick={editPublish} title="生成在 scripts/ 下创建 publish 发布脚本的需求；完成后「浏览项目」旁出现「发布」按钮一键执行">发布功能需求</button>}</div>}</div>
+            <div className="new-requirement-split" ref={newMenuRef} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setNewMenu(false); }}><button className="btn primary" title={shortcuts.newRequirement ? `记录新需求 (${shortcuts.newRequirement})` : '记录新需求'} onClick={() => edit()}><Plus size={17} />记录新需求</button><button className="btn primary" aria-label="选择记录需求方式" aria-expanded={newMenu} onClick={() => setNewMenu(!newMenu)}><ChevronDown size={17} /></button>{newMenu && <div className="new-requirement-menu"><button type="button" onClick={() => void openAIWorkspace()}>AI 需求</button><button type="button" onClick={() => { setNewMenu(false); setContextFeature(''); setContextWizard(true); }}>功能转上下文</button><button type="button" onClick={editBaseline} title="按模板生成检查 .gitignore、输出目录与 scripts/ 脚本的基线需求">基线需求</button>{!publishScript && <button type="button" onClick={editPublish} title="生成在 scripts/ 下创建 publish 发布脚本的需求；完成后「浏览项目」旁出现「发布」按钮一键执行">发布功能需求</button>}</div>}</div>
           </div>
         </section>
 
@@ -1690,17 +1727,7 @@ export default function App() {
             return receipt;
           });
         }}
-        openPool={receipt => {
-          setTab('feature');
-          setTypeFilter('all');
-          setQuery(receipt.number);
-          setAiOpen(false);
-          requestAnimationFrame(() => {
-            const card = document.querySelector<HTMLElement>(`[data-requirement-id="${CSS.escape(receipt.id)}"]`);
-            card?.focus({ preventScroll: true });
-            card?.scrollIntoView({ block: 'center' });
-          });
-        }} />}
+        openPool={receipt => { setAiOpen(false); locateAIPoolItem(p.id, receipt); }} />}
       {directoryPicker && <div className="overlay" role="dialog" aria-modal="true" aria-label="选择项目目录"><div className="dialog"><h3>选择项目目录</h3><p>绑定本地文件夹，或连接远程服务器选择目录。</p><div className="settings-actions"><button className="btn" onClick={async () => { const r = await bridge.pickDir?.(); if (r?.ok && r.dir && await act({ op: 'projectDir', dir: r.dir }, true)) { setDirectoryPicker(false); if (bridge.openProjectBrowser && p) await bridge.openProjectBrowser(p.id); else setBrowserOpen(true); } }}>本地文件夹</button><button className="btn primary" onClick={() => { setDirectoryPicker(false); setSSHPicker(true); }}>远程服务器</button><button className="btn" onClick={() => setDirectoryPicker(false)}>取消</button></div></div></div>}
       {sshPicker && <SSHDirectory initial={p?.dir} onClose={() => setSSHPicker(false)} onSelect={async dir => { if (await act({ op: 'projectDir', dir }, true)) { setSSHPicker(false); if (bridge.openProjectBrowser && p) await bridge.openProjectBrowser(p.id); else setBrowserOpen(true); } else { throw Error('项目目录未保存，请查看主界面提示'); } }} />}
       {projectManagerOpen && <ProjectManager data={data} busy={busy} act={act} onClose={() => setProjectManagerOpen(false)} />}

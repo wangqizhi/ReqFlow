@@ -8,9 +8,58 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestAIChatStreamProgressToolsAndUsage(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		anthropic bool
+		frames    []string
+	}{
+		{"openai", false, []string{
+			`{"model":"fixture","choices":[{"index":0,"delta":{"reasoning_content":"正在比较方案"}}]}`,
+			`{"choices":[{"index":0,"delta":{"content":"建议"}}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"edit_requirement_drafts","arguments":"{\"changes\":"}}]}}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"[]}"}}]},"finish_reason":"tool_calls"}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":41,"completion_tokens":8}}`, `[DONE]`,
+		}},
+		{"anthropic", true, []string{
+			`{"type":"message_start","message":{"model":"fixture","usage":{"input_tokens":41}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"正在比较方案"}}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"建议"}}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","name":"edit_requirement_drafts","input":{}}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"changes\":[]}"}}`,
+			`{"type":"message_delta","usage":{"output_tokens":8}}`, `{"type":"message_stop"}`,
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload map[string]any
+				if json.NewDecoder(r.Body).Decode(&payload) != nil || payload["stream"] != true {
+					t.Error("stream was not enabled")
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+strings.Join(test.frames, "\n\ndata: ")+"\n\n")
+			}))
+			defer server.Close()
+			var events []string
+			var tools aiRequirementToolResponse
+			var usage aiChatUsage
+			text, err := requestAI(AISettings{URL: server.URL, APIKey: "fixture", Model: "fixture", Format: test.name}, "system", "request", nil,
+				aiRequestContext{requirements: &tools, chatUsage: &usage, progress: func(phase, text string) { events = append(events, phase+":"+text) }})
+			if err != nil || text != "建议" || usage.input != 41 || usage.output != 8 || usage.model != "fixture" ||
+				!tools.called() || !slices.Equal(tools.reasoning, []string{"正在比较方案"}) ||
+				!slices.Equal(events, []string{"reasoning:正在比较方案", "reply:", "tools:"}) {
+				t.Fatalf("unexpected reply: %q %v %#v %#v %v", text, err, usage, tools, events)
+			}
+		})
+	}
+}
 
 func TestRequestAIOpenAIAndAnthropic(t *testing.T) {
 	for _, format := range []string{"openai", "anthropic"} {
@@ -475,7 +524,7 @@ func TestAIRequirementChatToolPatchesDrafts(t *testing.T) {
 			}
 			old := map[string]any{"id": "draft-1", "title": "原题", "body": "原文", "type": "bug", "priority": "P0", "criteria": []any{}}
 			drafts := []any{old, map[string]any{"id": "draft-2"}, map[string]any{"id": "untouched"}}
-			value, handled, err := b.InvokeAI("ai:requirements", []any{project["id"], "chat", "更新候选", []any{}, nil, "", drafts})
+			value, handled, err := b.InvokeAI("ai:requirements", []any{project["id"], "chat", "更新候选", []any{}, nil, "", drafts, "", "c395da56-34b4-4efc-9687-4fbe9fe292ba"})
 			result := aiMap(value)
 			usage := aiMap(result["usage"])
 			if usage["inputTokens"] != 120 || usage["outputTokens"] != 40 || usage["contextTokens"] != 160 ||

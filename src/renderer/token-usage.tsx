@@ -7,7 +7,7 @@ const usageTypes = { all: '全部', create: '新建需求', implement: '需求�
 type UsageType = keyof typeof usageTypes;
 type UsageRow = { key: string; projectId: string; project: string; requirement: string; client: string; model: string; effort: string; input: number; output: number; cached: number; reasoning: number; source: string; shared: boolean; time: string; type: Exclude<UsageType, 'all'> | 'local' };
 
-const CLIENT_LABELS: Record<string, string> = { codex: 'Codex', zcode: 'ZCode', pi: 'Pi', 'claude-code': 'Claude Code', dsh: 'DeepSeek Harness', opencode: 'OpenCode', antigravity: 'Antigravity', agy: 'Antigravity (agy)', cli: 'CLI' };
+const CLIENT_LABELS: Record<string, string> = { codex: 'Codex', zcode: 'ZCode', pi: 'Pi', 'claude-code': 'Claude Code', dsh: 'DeepSeek Harness', opencode: 'OpenCode', antigravity: 'Antigravity', agy: 'Antigravity (agy)', cli: 'CLI', 'ai-workspace': 'AI 需求工作台' };
 export const statsClientLabel = (id: string) => CLIENT_LABELS[id] || id || '未知';
 
 export function statsExecutionClient(event: { execution?: { client?: string; runId?: string }; note?: string }): string {
@@ -89,7 +89,7 @@ function usageRangeStart(days: number, today: string) {
   return start;
 }
 
-export function taskUsageRows(projects: Project[], days: number, projectId = '', usageByRun: StatsUsageByRun = {}, today = localDate(), type: UsageType = 'all'): UsageRow[] {
+export function taskUsageRows(projects: Project[], days: number, projectId = '', usageByRun?: StatsUsageByRun, today = localDate(), type: UsageType = 'all'): UsageRow[] {
   const cutoff = days ? usageRangeStart(days, today).getTime() : 0;
   const end = new Date(today + 'T00:00:00');
   end.setDate(end.getDate() + 1);
@@ -99,27 +99,34 @@ export function taskUsageRows(projects: Project[], days: number, projectId = '',
     for (const item of project.items || []) for (const event of item.history || []) {
       const stamp = Date.parse(event.time);
       const rowType = event.event === '创建' ? 'create' : event.event === '实现完成' ? 'implement' : undefined;
-      if (!rowType || (type !== 'all' && rowType !== type) || !Number.isFinite(stamp) || stamp < cutoff || stamp >= end.getTime()) continue;
+      if (!rowType || (type !== 'all' && rowType !== type) || !Number.isFinite(stamp)) continue;
       const run = event.execution?.runId;
       const client = rowType === 'create' ? event.creationUsage?.client : statsExecutionClient(event);
-      const usage = rowType === 'create' ? usageByRun[`create:${item.id}`]
-        : Array.isArray(event.usage) && event.usage.length ? event.usage : client === 'antigravity' && run ? usageByRun[run] : undefined;
+      const creation = event.creationUsage;
+      const turn = client === 'ai-workspace' ? creation?.turnId : undefined;
+      if (!turn && (stamp < cutoff || stamp >= end.getTime())) continue;
+      const usage = rowType === 'create' ? (creation?.requestedAt ? usageByRun?.[`create:${item.id}`] : event.usage)
+        : Array.isArray(event.usage) && event.usage.length ? event.usage : client === 'antigravity' && run ? usageByRun?.[run] : undefined;
       if (!Array.isArray(usage)) continue;
       for (const [index, u] of usage.entries()) {
-        const shared = rowType === 'implement' && u.scope === 'run';
+        const shared = !!turn || (rowType === 'implement' && u.scope === 'run');
         // Shared task snapshots may be collected again as each requirement
         // completes. Keep the newest cumulative snapshot, never add copies.
-        const key = shared && run && u.sessionId
+        const key = turn ? `${project.id}/create/${turn}/${index}` : shared && run && u.sessionId
           ? `${project.id}/${run}/${u.sessionId}/${u.model}/${u.reasoningEffort || ''}`
           : `${project.id}/${item.id}/${rowType}/${event.time}/${index}`;
         const previous = rows.get(key);
         const requirement = previous && !previous.requirement.split('、').includes(item.number) ? `${previous.requirement}、${item.number}` : previous?.requirement || item.number;
-        if (previous && Date.parse(previous.time) > Date.parse(event.time)) { previous.requirement = requirement; continue; }
+        const previousStamp = previous ? Date.parse(previous.time) : 0;
+        if (previous && (turn ? previousStamp <= stamp : previousStamp > stamp)) { previous.requirement = requirement; continue; }
         rows.set(key, { key, projectId: project.id, project: project.name, requirement, client, model: u.model || '未知模型', effort: u.reasoningEffort || '未提供', input: Number(u.inputTokens) || 0, output: Number(u.outputTokens) || 0, cached: Number(u.cachedInputTokens) || 0, reasoning: Number(u.reasoningOutputTokens) || 0, source: u.source || '客户端上报', shared, time: event.time, type: rowType });
       }
     }
   }
-  return [...rows.values()];
+  return [...rows.values()].filter(row => {
+    const stamp = Date.parse(row.time);
+    return stamp >= cutoff && stamp < end.getTime();
+  });
 }
 
 function localUsageRows(sessions: StatsLocalUsage[], projects: Project[], projectId: string, since: string, today: string): UsageRow[] {
@@ -167,7 +174,7 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
   const since = days ? usageRangeStart(days, today).toISOString() : '';
 
   useEffect(() => {
-    const hasCreationUsage = projects.some(project => project.items.some(item => item.history?.some(event => event.event === '创建' && event.creationUsage)));
+    const hasCreationUsage = projects.some(project => project.items.some(item => item.history?.some(event => event.event === '创建' && event.creationUsage?.requestedAt)));
     if (!loadAntigravityUsage || (!hasCreationUsage && !hasUnreportedAntigravityTask(projects))) {
       setRecoveredUsage({});
       return;
@@ -233,7 +240,7 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
       </div>
       <p className="settings-hint">悬停数值可查看精确 Token 数。无采集记录的日期显示 0。</p>
       <div className="token-usage-scroll"><table className="stats-table"><thead><tr><th>{group === 'model' ? '模型 · 思考等级' : group === 'project' ? '项目' : '需求'}</th><th>输入</th><th>其中缓存</th><th>输出</th><th>其中推理</th><th>合计</th></tr></thead><tbody>{ranked.map(([key, sum]) => <tr key={key}><td>{sum.label}</td><td><TokenValue value={sum.input} /></td><td><TokenValue value={sum.cached} /></td><td><TokenValue value={sum.output} /></td><td><TokenValue value={sum.reasoning} /></td><td><TokenValue value={sum.input + sum.output} /></td></tr>)}</tbody></table></div>
-      <details><summary>采集明细与来源 · {rows.length}</summary><div className="token-usage-scroll"><table className="stats-table"><thead><tr><th>项目 / 需求</th><th>操作类型</th><th>客户端</th><th>模型</th><th>思考等级</th><th>Token（精确值）</th><th>来源</th></tr></thead><tbody>{rows.map(row => <tr key={row.key}><td>{row.project} / {row.requirement}{row.shared ? '（共享执行）' : ''}</td><td>{row.type === 'local' ? '本地会话' : usageTypes[row.type]}</td><td>{statsClientLabel(row.client)}</td><td>{row.model}</td><td>{row.effort}</td><td>{(row.input + row.output).toLocaleString('zh-CN')}</td><td>{row.source}</td></tr>)}</tbody></table></div></details>
+      <details><summary>采集明细与来源 · {rows.length}</summary><div className="token-usage-scroll"><table className="stats-table"><thead><tr><th>项目 / 需求</th><th>操作类型</th><th>客户端</th><th>模型</th><th>思考等级</th><th>Token（精确值）</th><th>来源</th></tr></thead><tbody>{rows.map(row => <tr key={row.key}><td>{row.project} / {row.requirement}{row.shared ? row.type === 'create' ? '（同轮生成）' : '（共享执行）' : ''}</td><td>{row.type === 'local' ? '本地会话' : usageTypes[row.type]}</td><td>{statsClientLabel(row.client)}</td><td>{row.model}</td><td>{row.effort}</td><td>{(row.input + row.output).toLocaleString('zh-CN')}</td><td>{row.source}</td></tr>)}</tbody></table></div></details>
     </>}
   </div>;
 }

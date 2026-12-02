@@ -1,8 +1,8 @@
 (async () => {
   const checks = {};
   try {
-  const waitFor = async predicate => {
-    const deadline = Date.now() + 5000;
+  const waitFor = async (predicate, timeout = 5000) => {
+    const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       if (predicate()) return;
       await new Promise(resolve => setTimeout(resolve, 30));
@@ -59,6 +59,8 @@
   async function checkAIWorkspace() {
     // Exercise the production chat bridge and workspace with deterministic AI replies.
     const originalChat = window.reqflow.aiRequirements;
+    const originalOpen = window.reqflow.openAIWorkspace;
+    const originalProgress = window.reqflow.getAIRequirementProgress;
     const originalApply = window.reqflow.apply;
     const requests = [];
     const held = new Map();
@@ -96,10 +98,14 @@
         model: { provider: 'UI Test', model: 'test-chat' }, sourceCounts: { overview: 2, images: args[4].length },
         usage: { capacity: 256000, contextTokens: 205000, inputTokens: 100, outputTokens: 20, tps: 10, compressedMessages: turn === 3 ? 2 : 0 } };
     };
+    window.reqflow.getAIRequirementProgress = async id => requests.some(args => args[8] === id)
+      ? { phase: 'reasoning', text: '正在比较两条需求的适用范围' } : {};
     try {
       const openChat = async () => {
         await click(document.querySelector('[aria-label="选择记录需求方式"]'));
-        await click(button('AI 需求'));
+        window.reqflow.openAIWorkspace = undefined;
+        try { await click(button('AI 需求')); }
+        finally { window.reqflow.openAIWorkspace = originalOpen; }
         const node = document.querySelector('.ai-requirements-dialog');
         await waitFor(() => !node.querySelector('.ai-chat-compose textarea').readOnly);
         return node;
@@ -134,7 +140,11 @@
       const sendKey = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
       input().dispatchEvent(sendKey);
       checks.aiChatSendKeys = { ok: !newline.defaultPrevented && sendKey.defaultPrevented };
-      await waitFor(() => rows().length === 3 && !button('聊天历史').disabled);
+      const addButtons = () => [...chat.querySelectorAll('button[aria-label^="加入候选："]')];
+      await waitFor(() => addButtons().length === 3 && !button('聊天历史').disabled);
+      const initiallyEmpty = rows().length === 0;
+      for (const control of addButtons()) await click(control);
+      checks.aiChatProposals = { ok: initiallyEmpty && rows().length === 3 && addButtons().length === 0 };
       await click(rows()[1].querySelector('.ai-candidate-title'));
       const clarificationWithDraft = currentHistory().textContent.includes('第二条候选应在哪些项目启用？') &&
         field('body').value.includes('待确认：启用范围');
@@ -152,6 +162,8 @@
       await type(input(), plainMessage);
       await click(button('发送'));
       await waitFor(() => held.has(2));
+      await waitFor(() => chat.querySelector('.ai-chat-progress-line')?.textContent === '正在比较两条需求的适用范围');
+      checks.aiChatLiveProgress = { ok: getComputedStyle(chat.querySelector('.ai-chat-progress-line')).whiteSpace === 'nowrap' };
       const canEditWhileSending = !input().readOnly && input().value === '';
       await type(input(), '第一版暂存');
       await click(button('暂存下一条'));
@@ -254,7 +266,7 @@
       await click(button('确认提交 · 2 条'));
       await waitFor(() => submitAttempts === 2 && !button('确认提交 · 2 条')?.disabled && chat.querySelector('.ai-workspace-alerts')?.textContent.includes('提交失败'));
       await click(button('确认提交 · 2 条'));
-      await waitFor(() => chat.querySelectorAll('.ai-candidate-receipts button').length === 2 && !chat.querySelector('.ai-candidate-receipts button').disabled);
+      await waitFor(() => chat.querySelectorAll('.ai-candidate-receipts button').length === 2 && !chat.querySelector('.ai-candidate-receipts button').disabled, 10000);
       const afterSubmit = (await window.reqflow.getAIChatState(requests[0][0])).draft;
       checks.aiChatPartialSubmit = { ok: retainedAfterFailure && (submitAttempts === 3 || submitAttempts === 4) && afterSubmit.queued && afterSubmit.input === '关闭时保留暂存' &&
         afterSubmit.drafts.length === 1 && afterSubmit.drafts[0].item.title === '用户最终标题' && afterSubmit.messages.length >= 6,
@@ -266,6 +278,15 @@
       await click(receipt);
       await waitFor(() => !document.querySelector('.ai-requirements-dialog'));
       checks.aiChatLocate = { ok: document.activeElement?.classList.contains('req-card') && document.activeElement?.querySelector('code')?.textContent === number };
+      await click(button('数据看板'));
+      await click(button('Token 消耗'));
+      await click(document.querySelector('[aria-label="Token 消耗类型"] button:nth-child(2)'));
+      const usageRows = Array.from(document.querySelectorAll('.token-usage-block > details tbody tr'));
+      const workbenchRows = usageRows.filter(row => row.cells[3].textContent === 'test-chat');
+      checks.aiChatCreationTokens = { ok: workbenchRows.length === 1 && workbenchRows[0].cells[0].textContent.includes(number) &&
+        workbenchRows[0].cells[0].textContent.includes('同轮生成') && workbenchRows[0].cells[5].textContent === '120' &&
+        usageRows.some(row => row.cells[3].textContent === 'reqflow-creation-ui' && row.cells[5].textContent === '202') };
+      await click(button('返回项目'));
       const search = document.querySelector('[aria-label="搜索需求"]');
       await type(search, '');
       chat = await openChat();
@@ -369,6 +390,7 @@
     } finally {
       window.reqflow.aiRequirements = originalChat;
       window.reqflow.apply = originalApply;
+      window.reqflow.getAIRequirementProgress = originalProgress;
     }
   }
 

@@ -34,6 +34,7 @@ type nativeHost struct {
 	browsers      map[string]*mygo.Window
 	browserReady  map[string]chan struct{}
 	terminalReady map[string]chan struct{}
+	aiWorkspaces  map[string]*mygo.Window
 }
 
 type dialogOptions struct {
@@ -110,6 +111,66 @@ func (n *nativeHost) call(method string, args []any) (any, error) {
 			n.confirmClose(method == "window.confirmStopPublish")
 		}
 		return nil, nil
+	case "ai-workspace.open", "ai-workspace.close":
+		id := firstString(args)
+		if id == "" {
+			return nil, errors.New("项目 ID 不能为空")
+		}
+		mygo.RunOnMain(func() {
+			if n.aiWorkspaces == nil {
+				n.aiWorkspaces = make(map[string]*mygo.Window)
+			}
+			target := n.aiWorkspaces[id]
+			if method == "ai-workspace.close" {
+				if target != nil && !target.IsDestroyed() {
+					target.Destroy() // The renderer has already saved its draft.
+				}
+				return
+			}
+			if target == nil || target.IsDestroyed() {
+				area := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint()).WorkArea
+				width, height := max(520, min(1440, area.Width)), max(480, min(900, area.Height))
+				target = mygo.NewWindow(mygo.WindowOptions{Title: "AI 需求工作台 · ReqFlow", Width: width, Height: height,
+					MinWidth: 520, MinHeight: 480, X: area.X + (area.Width-width)/2, Y: area.Y + (area.Height-height)/2,
+					URL: "/?ai-workspace=" + url.QueryEscape(id), BackgroundColor: "#f5f4f1", Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled, PreloadScript: desktopPreload}})
+				n.aiWorkspaces[id] = target
+				target.OnClosed(func() { delete(n.aiWorkspaces, id) })
+				target.OnClose(func(event *mygo.CloseEvent) {
+					event.PreventDefault()
+					go func() {
+						// Before the workbench has loaded there is no draft to flush.
+						handled, err := target.Page().Eval(`window.dispatchEvent(new Event('reqflow-ai-close', {cancelable: true})) === false`)
+						if err != nil || handled != true {
+							target.Destroy()
+						}
+					}()
+				})
+				target.Page().OnWillNavigate(func(event *mygo.NavigateEvent) {
+					if !localNavigation(event.URL) {
+						event.PreventDefault()
+					}
+				})
+				target.Page().SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
+			}
+			if target.IsMinimized() {
+				target.Restore()
+			}
+			target.Show()
+			target.Focus()
+		})
+		return true, nil
+	case "ai-workspace.pool":
+		if w.IsMinimized() {
+			w.Restore()
+		}
+		w.Show()
+		w.Focus()
+		detail, err := json.Marshal(args)
+		if err != nil {
+			return nil, err
+		}
+		_, err = w.Page().Eval("window.dispatchEvent(new CustomEvent('reqflow-ai-pool', {detail:" + string(detail) + "}))")
+		return true, err
 	case "terminal.open", "terminal.close", "terminal.status":
 		id := firstString(args)
 		var detached bool

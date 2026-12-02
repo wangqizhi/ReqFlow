@@ -167,7 +167,7 @@ func applyAIRequirementChanges(drafts, changes []any) ([]any, error) {
 		}
 	}
 	raw, err := json.Marshal(items)
-	if err != nil || len(items) > aiRequirementDraftLimit || len(raw) > 200000 {
+	if err != nil || len(items) > len(drafts)+aiRequirementDraftLimit || len(raw) > 200000 {
 		return nil, errors.New("候选需求内容过多，请缩短说明后重试")
 	}
 	return items, nil

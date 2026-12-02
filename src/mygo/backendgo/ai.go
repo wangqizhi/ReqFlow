@@ -36,6 +36,7 @@ type aiRequestContext struct {
 	requirements *aiRequirementToolResponse
 	withoutTools bool
 	chatUsage    *aiChatUsage
+	progress     func(phase, text string)
 }
 
 func openCodeGoURL(u *url.URL) bool {
@@ -194,20 +195,36 @@ func requestAI(s AISettings, system, content string, trace func(AIRequestEvent),
 	if requestContext.requirements != nil && !requestContext.withoutTools {
 		payload["tools"] = []any{aiRequirementToolDefinition(anthropic)}
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	request, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(raw))
-	if err != nil {
-		return "", err
-	}
-	if err := setAIRequestHeaders(request, s, requestContext); err != nil {
-		return "", err
-	}
 	client := DesktopHTTPClient(60 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("AI 调用不允许重定向") }
-	response, err := client.Do(request)
+	post := func() (*http.Response, error) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		request, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		if err := setAIRequestHeaders(request, s, requestContext); err != nil {
+			return nil, err
+		}
+		return client.Do(request)
+	}
+	if requestContext.progress != nil {
+		payload["stream"] = true
+		if !anthropic {
+			payload["stream_options"] = map[string]any{"include_usage": true}
+		}
+	}
+	response, err := post()
+	if err == nil && requestContext.progress != nil && (response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnprocessableEntity) {
+		response.Body.Close()
+		delete(payload, "stream")
+		delete(payload, "stream_options")
+		requestContext.progress("retry", "")
+		response, err = post()
+	}
 	if err != nil {
 		if e, ok := err.(interface{ Timeout() bool }); ok && e.Timeout() {
 			return "", errors.New("AI 调用超时，请重试")
@@ -223,16 +240,23 @@ func requestAI(s AISettings, system, content string, trace func(AIRequestEvent),
 		}
 		return "", fmt.Errorf("AI 调用失败（HTTP %d），请检查配置或稍后重试", status)
 	}
-	raw, err = io.ReadAll(io.LimitReader(response.Body, 8*1024*1024+1))
-	if err != nil {
-		return "", errors.New("读取 AI 响应失败")
-	}
-	if len(raw) > 8*1024*1024 {
-		return "", errors.New("AI 响应过大")
-	}
 	var data map[string]any
-	if json.Unmarshal(raw, &data) != nil {
-		return "", errors.New("AI 返回的响应格式无效")
+	if strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+		data, err = readAIChatStream(response.Body, anthropic, requestContext.progress)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		raw, readErr := io.ReadAll(io.LimitReader(response.Body, 8*1024*1024+1))
+		if readErr != nil {
+			return "", errors.New("读取 AI 响应失败")
+		}
+		if len(raw) > 8*1024*1024 {
+			return "", errors.New("AI 响应过大")
+		}
+		if json.Unmarshal(raw, &data) != nil {
+			return "", errors.New("AI 返回的响应格式无效")
+		}
 	}
 	if requestContext.chatUsage != nil {
 		requestContext.chatUsage.read(aiMap(data["usage"]), anthropic)
@@ -647,7 +671,25 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	}
 	var tools aiRequirementToolResponse
 	var usage aiChatUsage
+	trace := b.aiTrace(s)
 	if chat {
+		requestID := aiString(aiArg(args, 8))
+		if chatProgressID.MatchString(requestID) {
+			defer b.aiRequirementProgress.Delete(requestID)
+			requestContext.progress = func(phase, text string) {
+				b.aiRequirementProgress.Store(requestID, chatProgress{phase, text})
+			}
+			log := trace
+			progress := requestContext.progress
+			trace = func(event AIRequestEvent) {
+				if event.Phase == "request" || event.Phase == "response" {
+					progress(event.Phase, "")
+				}
+				if log != nil {
+					log(event)
+				}
+			}
+		}
 		requestContext.chatUsage = &usage
 		if s.Kind == "cli" {
 			system += aiRequirementToolFallback
@@ -659,7 +701,7 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	send := func(prompt string) (string, error) {
 		if !chat {
 			payload, _ := json.Marshal(context)
-			return requestAI(s, prompt, string(payload), b.aiTrace(s), requestContext, images...)
+			return requestAI(s, prompt, string(payload), trace, requestContext, images...)
 		}
 		delete(context, "earlierDiscussionExcerpts")
 		budgetPrompt := prompt
@@ -672,12 +714,13 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 			return "", err
 		}
 		estimatedInput, compressed = tokens, count
-		return requestAI(s, prompt, string(payload), b.aiTrace(s), requestContext, images...)
+		return requestAI(s, prompt, string(payload), trace, requestContext, images...)
 	}
 	started := time.Now()
 	text, err := send(system)
 	if err != nil && tools.rejected {
 		requestContext.withoutTools = true
+		requestContext.progress = nil // The provider already rejected the streaming payload.
 		started = time.Now()
 		text, err = send(system + aiRequirementToolFallback)
 	}
@@ -704,6 +747,10 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 		// REQ-315：模型只追问未建候选时，自动补一轮整理，让第一版候选与追问同时出现。
 		draftContext := requestContext
 		draftContext.requirements, draftContext.withoutTools = nil, true
+		if draftContext.progress != nil {
+			draftContext.progress("draft", "")
+			draftContext.progress = nil
+		}
 		var draftUsage aiChatUsage
 		draftContext.chatUsage = &draftUsage
 		draftInput := map[string]any{"instruction": instruction, "discussion": aiRecentDiscussion(discussion, 12), "assistantReply": result["reply"], "currentDrafts": drafts}
@@ -834,6 +881,10 @@ func (b *Backend) InvokeAI(channel string, args []any) (any, bool, error) {
 	case "ai:requirements":
 		result, err := b.generateAIRequirements(args)
 		return result, true, err
+	case "ai:requirements:progress":
+		value, _ := b.aiRequirementProgress.Load(aiString(aiArg(args, 0)))
+		progress, _ := value.(chatProgress)
+		return desktopOK(map[string]any{"phase": progress.Phase, "text": progress.Text}), true, nil
 	case "ai:requirements:context":
 		result, err := b.prepareRequirementContext(args)
 		return result, true, err

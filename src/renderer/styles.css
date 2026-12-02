@@ -883,8 +883,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .ai-chat-trace summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .ai-chat-trace summary svg { flex-shrink: 0; }
 .ai-chat-trace > :nth-child(2) { display: block; max-height: 180px; overflow: auto; margin: 6px 0 0; padding-left: 24px; }
-.ai-chat-waiting { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; color: var(--muted); font-size: 13px; }
-.ai-chat-waiting svg { animation: update-spin 1s linear infinite; }
+.ai-chat-waiting { display: flex; flex-shrink: 0; align-items: center; gap: 8px; margin: 0; padding: 6px 14px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.ai-chat-waiting svg { flex-shrink: 0; animation: update-spin 1s linear infinite; }
+.ai-chat-progress-line { min-width: 0; overflow: hidden; }
 .ai-chat-latest { align-self: center; margin: 4px 0; }
 .ai-chat-changes { display: grid; gap: 8px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); }
 .ai-chat-changes > strong { font-size: 12px; color: var(--muted); }
@@ -894,6 +895,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .ai-chat-changes summary > span { color: var(--muted); margin-right: 4px; }
 .ai-chat-changes details p { margin: 6px 0; white-space: pre-wrap; }
 .ai-chat-changes details ul { margin: 6px 0; padding-left: 20px; }
+.ai-chat-proposal { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px; }
+.ai-chat-proposal summary { line-height: 28px; }
 .ai-chat-compose { flex-shrink: 0; padding: 10px 14px; border-top: 1px solid var(--line-2); }
 .ai-chat-compose .field { margin-bottom: 8px; }
 .ai-chat-compose textarea { resize: none; min-height: 48px; }
@@ -969,6 +972,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .ai-candidate-footer { justify-content: flex-end; border-top: 1px solid var(--line-2); }
 .ai-candidate-footer span { margin-right: auto; }
 .ai-candidate-receipts { flex-shrink: 0; padding: 6px 12px; overflow-x: auto; white-space: nowrap; border-top: 1px solid var(--line); color: var(--ok); font-size: 13px; }
+.ai-workspace-window .dialog.ai-requirements-dialog { width: 100%; height: 100dvh; border: 0; border-radius: 0; box-shadow: none; }
 .ai-workspace-alerts, .ai-workspace-discard { padding-top: 8px; margin-top: 6px; border-top: 1px solid var(--line); }
 .ai-workspace-alerts p, .ai-workspace-discard p { margin: 0 0 6px; font-size: 13px; }
 .ai-workspace-discard .ai-chat-actions { justify-content: flex-end; }
