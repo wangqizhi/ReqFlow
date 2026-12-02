@@ -122,3 +122,18 @@ export const Globe = ({ size = 16, className }: P) => (
 export const ShieldAlert = ({ size = 16, className }: P) => (
   <svg {...svgProps(size)} className={className}><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="M12 8v4M12 16h.01" /></svg>
 );
+export const MessageSquare = ({ size = 16, className }: P) => (
+  <svg {...svgProps(size)} className={className}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+);
+export const Square = ({ size = 16, className }: P) => (
+  <svg {...svgProps(size)} className={className}><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
+);
+export const Send = ({ size = 16, className }: P) => (
+  <svg {...svgProps(size)} className={className}><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></svg>
+);
+export const Cpu = ({ size = 16, className }: P) => (
+  <svg {...svgProps(size)} className={className}><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" /></svg>
+);
+export const CheckSquare = ({ size = 16, className }: P) => (
+  <svg {...svgProps(size)} className={className}><rect x="3" y="3" width="18" height="18" rx="2.5" /><path d="m8.5 12 2.5 2.5 4.5-5" /></svg>
+);

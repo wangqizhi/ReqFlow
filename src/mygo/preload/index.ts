@@ -37,6 +37,7 @@ const channels = {
   openAIWorkspacePool: 'ai-workspace:pool',
   aiRequirements: 'ai:requirements',
   getAIRequirementProgress: 'ai:requirements:progress',
+  cancelAIRequirements: 'ai:requirements:cancel',
   prepareAIRequirementContext: 'ai:requirements:context',
   getAIChatState: 'ai:chat:state',
   saveAIChatDraft: 'ai:chat:save-draft',

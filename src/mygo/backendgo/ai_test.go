@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAIChatStreamProgressToolsAndUsage(t *testing.T) {
@@ -716,5 +717,126 @@ func TestAIGuidanceOptimizeUsesRecentChanges(t *testing.T) {
 	}
 	if _, _, err = b.InvokeAI("ai:guidance:optimize", []any{id, "unknown", "文本"}); err == nil {
 		t.Fatal("invalid kind must be rejected")
+	}
+}
+
+func TestAIRequirementCancelProfileAndStreamSnapshot(t *testing.T) {
+	b := NewBackend(t.TempDir(), "", "test")
+	ws, err := b.Workspace.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := aiString(aiMap(aiArray(aiMap(ws["state"])["projects"])[0])["id"])
+
+	var receivedModel string
+	streamReady := make(chan struct{})
+	releaseStream := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		receivedModel = aiString(payload["model"])
+		if receivedModel == "cancel-model" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"实时思考内容\"}}]}\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			close(streamReady)
+			select {
+			case <-r.Context().Done():
+			case <-releaseStream:
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"model\":\"alt-model\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"思考细节\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"建议拆分任务\"},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30}}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	settings := map[string]any{
+		"provider":        "默认供应商",
+		"url":             server.URL,
+		"apiKey":          "key-1",
+		"format":          "openai",
+		"model":           "default-model",
+		"activeProfileId": "p1",
+		"profiles": []any{
+			map[string]any{"id": "p1", "kind": "api", "provider": "默认", "url": server.URL, "apiKey": "key-1", "format": "openai", "model": "default-model"},
+			map[string]any{"id": "p2", "kind": "api", "provider": "备用", "url": server.URL, "apiKey": "key-2", "format": "openai", "model": "alt-model"},
+		},
+	}
+	if _, err := b.saveAISettings(settings); err != nil {
+		t.Fatal(err)
+	}
+
+	prep, _, err := b.InvokeAI("ai:requirements:context", []any{id, map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := aiString(aiMap(prep)["token"])
+	reqID := "11111111-1111-4111-8111-111111111111"
+	val, _, err := b.InvokeAI("ai:requirements", []any{
+		id, "chat", "帮我梳理需求", []any{}, []any{}, "current", []any{}, token, reqID,
+		map[string]any{"profileId": "p2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := aiMap(val)
+	usage := aiMap(res["usage"])
+	if receivedModel != "alt-model" || res["ok"] != true || aiNumber(usage["tpm"]) <= 0 {
+		t.Fatalf("profile switch or TPM missing: model=%s res=%#v", receivedModel, res)
+	}
+
+	// 验证流式思考快照与中断取消
+	cancelID := "22222222-2222-4222-8222-222222222222"
+	doneCh := make(chan map[string]any, 1)
+	go func() {
+		v, _, _ := b.InvokeAI("ai:requirements", []any{
+			id, "chat", "长思考", []any{}, []any{}, "current", []any{}, token, cancelID,
+			map[string]any{"profileId": "p2", "model": "cancel-model"},
+		})
+		doneCh <- aiMap(v)
+	}()
+
+	select {
+	case <-streamReady:
+	case <-time.After(3 * time.Second):
+		close(releaseStream)
+		t.Fatal("stream did not start in time")
+	}
+
+	// 稍等后端读入首帧并写入进度
+	deadline := time.Now().Add(2 * time.Second)
+	var seenReasoning string
+	for time.Now().Before(deadline) {
+		pVal, _, _ := b.InvokeAI("ai:requirements:progress", []any{cancelID})
+		if seenReasoning = aiString(aiMap(pVal)["reasoning"]); seenReasoning != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if seenReasoning != "实时思考内容" {
+		close(releaseStream)
+		t.Fatalf("expected live reasoning snapshot, got %q", seenReasoning)
+	}
+
+	cVal, _, err := b.InvokeAI("ai:requirements:cancel", []any{cancelID})
+	if err != nil || aiMap(cVal)["canceled"] != true {
+		close(releaseStream)
+		t.Fatalf("cancel failed: %v %#v", err, cVal)
+	}
+
+	select {
+	case canceledRes := <-doneCh:
+		if canceledRes["ok"] != false || canceledRes["canceled"] != true {
+			t.Fatalf("expected canceled response, got %#v", canceledRes)
+		}
+	case <-time.After(3 * time.Second):
+		close(releaseStream)
+		t.Fatal("canceled request did not exit in time")
 	}
 }

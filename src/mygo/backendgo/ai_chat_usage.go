@@ -166,9 +166,12 @@ func (u aiChatUsage) result(estimatedInput int, output string, elapsed time.Dura
 	if !u.hasOutput {
 		u.output = estimateChatTokens(output)
 	}
+	tps := float64(u.output) / max(elapsed.Seconds(), 0.001)
+	totalTokens := u.input + u.extraInput + u.output + u.extraOutput
+	tpm := float64(totalTokens) / max(elapsed.Minutes(), 1.0/60000.0)
 	return map[string]any{
 		"inputTokens": u.input + u.extraInput, "outputTokens": u.output + u.extraOutput, "contextTokens": u.input + u.output,
-		"tps": float64(u.output) / max(elapsed.Seconds(), 0.001), "capacity": capacity,
+		"tps": tps, "tpm": tpm, "elapsedMs": elapsed.Milliseconds(), "capacity": capacity,
 		"estimated": !u.hasInput || !u.hasOutput || u.extraEstimated, "compressedMessages": compressed,
 	}
 }

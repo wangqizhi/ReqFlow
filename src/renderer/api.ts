@@ -143,8 +143,9 @@ export interface ReqFlowBridge {
   windowControl?(action: 'minimize' | 'close' | 'confirmClose' | 'confirmStopPublish'): Promise<void>;
   readTerminalClipboard?(): Promise<{ ok: boolean; text?: string; error?: string }>;
   writeTerminalClipboard?(text: string): Promise<{ ok: boolean; error?: string }>;
-  aiRequirements?(project: string, mode: string, instruction: string, discussion: { role: string; content: string }[], images?: string[], imageTurn?: 'current' | 'previous', drafts?: (AIDraft & { id: string })[], contextToken?: string, requestId?: string): Promise<{ ok: boolean; reply?: string; reasoning?: string; toolCalls?: AIRequirementToolCall[]; items?: (AIDraft & { id?: string })[] | null; error?: string; sourceCounts?: ChatSourceCounts; usage?: ChatTurnUsage; model?: ChatModelInfo }>;
-  getAIRequirementProgress?(id: string): Promise<{ phase?: string; text?: string }>;
+  aiRequirements?(project: string, mode: string, instruction: string, discussion: { role: string; content: string }[], images?: string[], imageTurn?: 'current' | 'previous', drafts?: (AIDraft & { id: string })[], contextToken?: string, requestId?: string, options?: { profileId?: string; model?: string; reasoningEffort?: string }): Promise<{ ok: boolean; canceled?: boolean; reply?: string; reasoning?: string; toolCalls?: AIRequirementToolCall[]; items?: (AIDraft & { id?: string })[] | null; error?: string; sourceCounts?: ChatSourceCounts; usage?: ChatTurnUsage; model?: ChatModelInfo }>;
+  getAIRequirementProgress?(id: string): Promise<{ phase?: string; text?: string; reasoning?: string; reply?: string; startedAt?: number }>;
+  cancelAIRequirements?(id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
   prepareAIRequirementContext?(project: string, sources: ChatSources): Promise<{ ok: boolean; token?: string; counts?: ChatSourceCounts; error?: string }>;
   getAIChatState?(project: string): Promise<{ ok: boolean; draft?: ChatDraft; sources?: ChatSources; error?: string }>;
   saveAIChatDraft?(project: string, draft: ChatDraft | null, turn?: ChatTurn): Promise<{ ok: boolean; error?: string }>;

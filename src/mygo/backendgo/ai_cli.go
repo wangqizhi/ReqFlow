@@ -217,6 +217,13 @@ func providerImageInput(cli, dir, prompt string, args []string, images []aiImage
 }
 
 func requestCLI(s AISettings, system, content string, trace func(AIRequestEvent), images ...aiImage) (text string, err error) {
+	return requestCLIWithContext(context.Background(), s, system, content, trace, images...)
+}
+
+func requestCLIWithContext(parentCtx context.Context, s AISettings, system, content string, trace func(AIRequestEvent), images ...aiImage) (text string, err error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	started := time.Now()
 	emit := func(phase string) {
 		if trace != nil {
@@ -254,7 +261,7 @@ func requestCLI(s AISettings, system, content string, trace func(AIRequestEvent)
 			return "", err
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(parentCtx, 2*time.Minute)
 	defer cancel()
 	cmd := providerCommand(ctx, path, args)
 	cmd.Dir = dir
@@ -274,6 +281,9 @@ func requestCLI(s AISettings, system, content string, trace func(AIRequestEvent)
 	cmd.Stdout = output
 	cmd.Stderr = io.Discard
 	err = runProviderCommand(cmd)
+	if errors.Is(parentCtx.Err(), context.Canceled) {
+		return "", errAIRequestCanceled
+	}
 	if ctx.Err() != nil {
 		return "", errors.New("CLI 生成超时（2 分钟），请重试")
 	}

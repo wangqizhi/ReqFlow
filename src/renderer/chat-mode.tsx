@@ -1,0 +1,1509 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { defaultChatContextTokens, type AISettings } from '../core/ai';
+import {
+  chatModelLabel, chatSources,
+  type ChatCandidate as Draft, type ChatCandidateItem, type ChatHistoryEntry,
+  type ChatImage, type ChatMessage as Message, type ChatSource, type ChatSourceCounts,
+  type ChatSubmissionReceipt
+} from '../core/ai-chat';
+import { candidateKinds, mergeCandidateReply } from '../core/ai-candidate-review';
+import type { Item, Project } from '../core/domain';
+import type { AgentSession } from './agent-session';
+import { bridge } from './api';
+import { useAIChatSession } from './ai-chat-session';
+import { ChatFlowPanel } from './chat-flow-panel';
+import {
+  Check, CheckSquare, ChevronDown, Cpu, FileText, History, ImageIcon,
+  Layers, Plus, RefreshCw, Send, Settings, Square, Terminal, Wand, X
+} from './icons';
+import { renderMarkdown } from './markdown';
+
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const TOOL_ACTIONS = { create: '新增建议', update: '修订建议', list: '查看建议' };
+const CONTEXT_REFRESH_MS = 25 * 60 * 1000;
+const PROFILE_STORAGE_KEY = 'reqflow-chat-mode-profile';
+const SPLIT_WIDTH_KEY = 'reqflow-chat-mode-flow-width';
+
+const PROGRESS_LABELS: Record<string, string> = {
+  context: '正在准备项目上下文…',
+  request: '正在连接模型…',
+  response: '等待模型输出…',
+  reasoning: '正在思考…',
+  reply: '正在撰写回复…',
+  tools: '正在整理需求列表…',
+  draft: '正在提炼需求条目…',
+  retry: '正在切换兼容模式…',
+};
+
+const CLI_DISPLAY_NAMES: Record<string, string> = {
+  codex: 'Codex CLI',
+  zcode: 'ZCode CLI',
+  pi: 'Pi CLI',
+  claude: 'Claude Code CLI',
+};
+
+type TurnMetric = {
+  at: number;
+  inputTokens: number;
+  outputTokens: number;
+  elapsedMs: number;
+  tpm: number;
+  tps: number;
+};
+
+type MarkdownBlock =
+  | { kind: 'md'; content: string }
+  | { kind: 'checklist'; items: { key: string; checked: boolean; text: string }[] };
+
+function splitChecklistBlocks(source: string, messageIndex: number): MarkdownBlock[] {
+  if (!source) return [];
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let mdBuf: string[] = [];
+  let checkBuf: { key: string; checked: boolean; text: string }[] = [];
+  let inFence = false;
+  let itemSeq = 0;
+
+  const flushMd = () => {
+    if (mdBuf.length) {
+      blocks.push({ kind: 'md', content: mdBuf.join('\n') });
+      mdBuf = [];
+    }
+  };
+  const flushCheck = () => {
+    if (checkBuf.length) {
+      blocks.push({ kind: 'checklist', items: checkBuf });
+      checkBuf = [];
+    }
+  };
+
+  for (const line of lines) {
+    if (/^\s{0,3}(```|~~~)/.test(line)) {
+      flushCheck();
+      inFence = !inFence;
+      mdBuf.push(line);
+      continue;
+    }
+    const taskMatch = !inFence ? line.match(/^\s*[-*+]\s+\[([ xX])\]\s+(.+)$/) : null;
+    if (taskMatch) {
+      flushMd();
+      checkBuf.push({
+        key: `${messageIndex}:${itemSeq++}`,
+        checked: taskMatch[1].toLowerCase() === 'x',
+        text: taskMatch[2].trim(),
+      });
+    } else {
+      flushCheck();
+      mdBuf.push(line);
+    }
+  }
+  flushMd();
+  flushCheck();
+  return blocks;
+}
+
+function formatCompactNumber(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 10_000) return `${(value / 1_000).toFixed(1)}k`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(2).replace(/\.?0+$/, '')}k`;
+  return Math.round(value).toLocaleString();
+}
+
+function profileLabel(profile: AISettings): { title: string; detail: string } {
+  if (profile.kind === 'cli') {
+    const provider = CLI_DISPLAY_NAMES[profile.cli || ''] || profile.cli || 'CLI';
+    const model = profile.model || '默认模型';
+    const effort = profile.reasoningEffort && profile.reasoningEffort !== 'none' ? ` · ${profile.reasoningEffort}` : '';
+    return { title: `${provider} / ${model}${effort}`, detail: '本地 CLI' };
+  }
+  let host = '';
+  try {
+    if (profile.url) host = new URL(profile.url).host;
+  } catch { /* ignore */ }
+  const provider = profile.provider || host || 'API';
+  const model = profile.model || '未填模型';
+  const effort = profile.reasoningEffort && profile.reasoningEffort !== 'none' ? ` · ${profile.reasoningEffort}` : '';
+  return { title: `${provider} / ${model}${effort}`, detail: host || (profile.format === 'anthropic' ? 'Anthropic' : 'OpenAI') };
+}
+
+function normalizeProfiles(settings: AISettings | null): { list: AISettings[]; activeId: string } {
+  if (!settings) return { list: [], activeId: '' };
+  if (settings.profiles && settings.profiles.length > 0) {
+    return { list: settings.profiles, activeId: settings.activeProfileId || settings.profiles[0].id || '' };
+  }
+  const fallbackId = settings.id || 'default';
+  return { list: [{ ...settings, id: fallbackId }], activeId: fallbackId };
+}
+
+export interface ChatModeProps {
+  project: Project;
+  agentSession?: AgentSession;
+  busy: boolean;
+  onInsertItems(session: string, items: ChatCandidateItem[]): Promise<ChatSubmissionReceipt[]>;
+  onQuickAddItem(body: string, title?: string): Promise<ChatSubmissionReceipt | null>;
+  onOpenSettings(): void;
+  onOpenDetail(item: Item): void;
+  onNewItem(): void;
+  onScheduleItem(item: Item): void;
+  onSubmitVerify(item: Item): void;
+  onRevertItem(item: Item): void;
+  onVerifyPass(item: Item): void;
+  onVerifyFail(item: Item): void;
+  onReopenArchived(item: Item): void;
+  onCopyPrompt(items: Item[]): void;
+  notify(text: string, kind?: 'ok' | 'err'): void;
+}
+
+function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(): void }) {
+  const [entries, setEntries] = useState<ChatHistoryEntry[]>([]);
+  const [active, setActive] = useState('');
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError('');
+    void (async () => {
+      try {
+        const res = await bridge.listAIChatHistory?.(projectId);
+        if (!res?.ok) throw Error(res?.error || '本地历史记录不可用');
+        if (alive) {
+          const list = res.entries || [];
+          setEntries(list);
+          if (list.length > 0) setActive(list[0].id);
+        }
+      } catch (e) {
+        if (alive) setError(`无法读取聊天历史：${(e as Error).message}`);
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!active) return;
+    let alive = true;
+    setLoading(true);
+    setError('');
+    void (async () => {
+      try {
+        const res = await bridge.readAIChatHistory?.(projectId, active);
+        if (!res?.ok) throw Error(res?.error || '本地历史记录不可用');
+        if (alive) setMessages(res.messages || []);
+      } catch (e) {
+        if (alive) setError(`无法读取这段对话：${(e as Error).message}`);
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [projectId, active]);
+
+  return (
+    <div className="chat-history-view">
+      <div className="chat-history-bar">
+        <strong><History size={15} />历史会话记录</strong>
+        <button type="button" className="btn sm" onClick={onClose}>返回当前对话</button>
+      </div>
+      <div className="chat-history-split">
+        <nav className="chat-history-sessions" aria-label="历史会话列表">
+          {!loading && !entries.length && <p className="settings-hint">该项目暂无历史对话。</p>}
+          {entries.map(entry => (
+            <button
+              key={entry.id}
+              type="button"
+              className={`chat-history-item${active === entry.id ? ' active' : ''}`}
+              aria-pressed={active === entry.id}
+              onClick={() => setActive(entry.id)}
+            >
+              <strong>{entry.title || '图片讨论'}</strong>
+              <small>{new Date(entry.time).toLocaleString('zh-CN')}</small>
+            </button>
+          ))}
+        </nav>
+        <div className="chat-history-messages" role="log" tabIndex={0}>
+          {error ? <p className="error" role="alert">{error}</p>
+            : loading ? <p className="settings-hint" role="status">正在读取历史消息…</p>
+              : !active ? <p className="settings-hint">选择左侧会话查看完整记录。</p> : null}
+          {messages.map((msg, idx) => (
+            <article key={idx} className={`chat-msg ${msg.role}`}>
+              <div className="chat-msg-head">
+                <strong>{msg.role === 'user' ? '你' : <><Wand size={14} />需求助手</>}</strong>
+                {msg.time && <time dateTime={msg.time}>{new Date(msg.time).toLocaleString('zh-CN')}</time>}
+              </div>
+              {msg.reasoning && (
+                <details className="chat-reasoning">
+                  <summary><ChevronDown size={13} />思考过程（{msg.reasoning.length} 字）</summary>
+                  <div className="chat-reasoning-body">{msg.reasoning}</div>
+                </details>
+              )}
+              {msg.content && (
+                msg.role === 'user'
+                  ? <div className="chat-plain">{msg.content}</div>
+                  : <div className="fb-md chat-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }} />
+              )}
+            </article>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChatModeSession({
+  project, agentSession, busy, onInsertItems, onQuickAddItem, onOpenSettings,
+  onOpenDetail, onNewItem, onScheduleItem, onSubmitVerify, onRevertItem,
+  onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, notify
+}: ChatModeProps) {
+  const { draft, sources, setSources, ready, warning, edit, persist, flush } = useAIChatSession(project.id);
+  const { input, images, messages, drafts, outgoing } = draft;
+
+  const [aiSettings, setAISettings] = useState<AISettings | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(() => {
+    try { return localStorage.getItem(PROFILE_STORAGE_KEY) || ''; } catch { return ''; }
+  });
+  const [openPopover, setOpenPopover] = useState<'model' | 'sources' | 'tokens' | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [discardConfirm, setDiscardConfirm] = useState(false);
+
+  const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [pendingInterrupt, setPendingInterrupt] = useState<{ text: string; images: ChatImage[] } | null>(null);
+  const [readingImages, setReadingImages] = useState(false);
+  const [error, setError] = useState('');
+  const [context, setContext] = useState<{ token: string; counts: ChatSourceCounts; time: number }>();
+  const [contextError, setContextError] = useState('');
+  const [refreshContext, setRefreshContext] = useState(0);
+
+  const [requestId, setRequestId] = useState('');
+  const [progress, setProgress] = useState<{ phase?: string; text?: string; reasoning?: string; reply?: string; startedAt?: number }>({});
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [turnMetrics, setTurnMetrics] = useState<TurnMetric[]>([]);
+  const [submittingIds, setSubmittingIds] = useState<Set<string>>(() => new Set());
+  const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>({});
+  const [mdChecked, setMdChecked] = useState<Record<string, boolean>>({});
+  const [mdReceipts, setMdReceipts] = useState<Record<string, ChatSubmissionReceipt>>({});
+  const [highlightItemId, setHighlightItemId] = useState<string>();
+  const [away, setAway] = useState(false);
+
+  const [flowWidth, setFlowWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(SPLIT_WIDTH_KEY));
+      return Number.isFinite(saved) && saved >= 290 && saved <= 640 ? saved : 390;
+    } catch { return 390; }
+  });
+
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
+  const liveReasoningRef = useRef<HTMLDivElement>(null);
+  const popoverRootRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
+  const composingRef = useRef(false);
+  const activeRef = useRef(true);
+  const sendingRef = useRef(false);
+  const activeRequestIdRef = useRef('');
+  const canceledIdsRef = useRef(new Set<string>());
+  const progressSnapshotRef = useRef<{ reasoning?: string; reply?: string }>({});
+
+  const { list: profiles, activeId: defaultProfileId } = useMemo(() => normalizeProfiles(aiSettings), [aiSettings]);
+  const effectiveProfile = useMemo(() => {
+    if (!profiles.length) return null;
+    return profiles.find(item => item.id === selectedProfileId) || profiles.find(item => item.id === defaultProfileId) || profiles[0];
+  }, [profiles, selectedProfileId, defaultProfileId]);
+
+  const capacity = aiSettings?.chatContextTokens ?? defaultChatContextTokens;
+
+  // 合并所有结构化候选需求（drafts + proposals），按 ID 索引供消息内勾选列表实时读取
+  const candidateById = useMemo(() => {
+    const map = new Map<string, ChatCandidateItem>();
+    for (const entry of [...(draft.proposals || []), ...(drafts || [])]) {
+      map.set(entry.item.id, entry.item);
+    }
+    return map;
+  }, [draft.proposals, drafts]);
+
+  const receiptOf = useCallback((candidateId: string): ChatSubmissionReceipt | undefined => {
+    const key = `${draft.id}/${candidateId}`;
+    return project.aiCandidateReceipts?.[key];
+  }, [project.aiCandidateReceipts, draft.id]);
+
+  // 所有已生成且当前可用的候选条目（用于在底部汇总或检查未入池数量）
+  const allCandidates = useMemo(() => {
+    const seen = new Set<string>();
+    const result: ChatCandidateItem[] = [];
+    for (const entry of [...(drafts || []), ...(draft.proposals || [])]) {
+      if (!seen.has(entry.item.id)) {
+        seen.add(entry.item.id);
+        result.push(entry.item);
+      }
+    }
+    return result;
+  }, [drafts, draft.proposals]);
+
+  const recent = useMemo(() => messages.filter(message => !message.interrupted), [messages]);
+  const previousImages = useMemo(() => recent.findLast(message => message.images?.length)?.images, [recent]);
+  const attached = sources.images === false ? [] : images.length ? images : previousImages || [];
+  const hasMessage = !!(input.trim() || (sources.images !== false && images.length));
+  const conversation = outgoing ? [...messages, { ...outgoing, interrupted: !sending }] : messages;
+
+  // 加载 AI 配置
+  useEffect(() => {
+    activeRef.current = true;
+    const loadSettings = () => {
+      void bridge.getAISettings().then(result => {
+        if (activeRef.current && result.ok) setAISettings(result.settings);
+      }).catch(() => {});
+    };
+    loadSettings();
+    window.addEventListener('focus', loadSettings);
+    return () => {
+      activeRef.current = false;
+      window.removeEventListener('focus', loadSettings);
+      if (activeRequestIdRef.current) {
+        canceledIdsRef.current.add(activeRequestIdRef.current);
+        void bridge.cancelAIRequirements?.(activeRequestIdRef.current).catch(() => {});
+      }
+    };
+  }, []);
+
+  // 点击外部或 Esc 关闭底部浮层
+  useEffect(() => {
+    if (!openPopover) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!popoverRootRef.current?.contains(e.target as Node)) setOpenPopover(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPopover(null);
+    };
+    document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openPopover]);
+
+  // 准备上下文预览（与 ai 讨论需求完全同源）
+  useEffect(() => {
+    if (!ready) return;
+    let alive = true;
+    setContext(undefined);
+    setContextError('');
+    void (async () => {
+      try {
+        const result = await bridge.prepareAIRequirementContext?.(project.id, sources);
+        if (!result?.ok || !result.token) throw Error(result?.error || '上下文预览不可用');
+        if (alive) setContext({ token: result.token, counts: result.counts || {}, time: Date.now() });
+      } catch (e) {
+        if (alive) setContextError((e as Error).message);
+      }
+    })();
+    return () => { alive = false; };
+  }, [ready, sources, project.id, refreshContext]);
+
+  // 上下文自动刷新
+  useEffect(() => {
+    if (!ready || sending) return;
+    const delay = contextError ? 15000 : context ? Math.max(1000, context.time + CONTEXT_REFRESH_MS - Date.now()) : 0;
+    if (!delay) return;
+    const timer = window.setTimeout(() => setRefreshContext(v => v + 1), delay);
+    return () => clearTimeout(timer);
+  }, [ready, sending, context, contextError]);
+
+  // 流式进度轮询（包含完整思考过程和实时回复）
+  useEffect(() => {
+    if (!requestId || !bridge.getAIRequirementProgress) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const startMs = Date.now();
+    const tick = setInterval(() => {
+      if (alive) setElapsedSec(Math.max(0, (Date.now() - startMs) / 1000));
+    }, 250);
+    async function poll() {
+      try {
+        const next = await bridge.getAIRequirementProgress!(requestId);
+        if (alive && next && (next.phase || next.reasoning || next.reply)) {
+          setProgress(next);
+          progressSnapshotRef.current = { reasoning: next.reasoning, reply: next.reply };
+        }
+      } catch { /* ignore transient poll errors */ }
+      if (alive) timer = setTimeout(poll, 180);
+    }
+    void poll();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      clearInterval(tick);
+    };
+  }, [requestId]);
+
+  useLayoutEffect(() => {
+    if (historyRef.current && followRef.current) {
+      historyRef.current.scrollTop = historyRef.current.scrollHeight;
+    }
+  }, [messages.length, sending, progress.reasoning, progress.reply]);
+
+  useLayoutEffect(() => {
+    if (liveReasoningRef.current) {
+      liveReasoningRef.current.scrollTop = liveReasoningRef.current.scrollHeight;
+    }
+  }, [progress.reasoning]);
+
+  // 输入框自适应高度
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(168, Math.max(44, el.scrollHeight))}px`;
+  }, [input]);
+
+  function scrollToLatest() {
+    followRef.current = true;
+    setAway(false);
+    if (historyRef.current) historyRef.current.scrollTop = historyRef.current.scrollHeight;
+  }
+
+  function selectProfile(id: string) {
+    setSelectedProfileId(id);
+    setOpenPopover(null);
+    try { localStorage.setItem(PROFILE_STORAGE_KEY, id); } catch { /* ignore */ }
+  }
+
+  async function changeSource(key: ChatSource, enabled: boolean) {
+    const next = { ...sources, [key]: enabled };
+    setContext(undefined);
+    setSources(next);
+    const res = await bridge.saveAIChatSources?.(project.id, next);
+    if (!res?.ok) setError(`来源开关未能保存：${res?.error || '本地设置不可用'}`);
+  }
+
+  async function addImages(files: File[]) {
+    if (!files.length || readingImages) return;
+    setReadingImages(true);
+    setError('');
+    try {
+      if (images.length + files.length > 4) throw Error('每条消息最多插入 4 张图片');
+      if (files.some(file => !IMAGE_TYPES.includes(file.type) || !file.size)) throw Error('请选择有效的 PNG、JPEG、WebP 或 GIF 图片');
+      if ([...images, ...files].reduce((size, file) => size + file.size, 0) > 5 * 1024 * 1024) throw Error('每条消息的图片总大小不能超过 5 MB');
+      const added = await Promise.all(files.map(file => new Promise<ChatImage>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: file.name, size: file.size, url: String(reader.result) });
+        reader.onerror = () => reject(Error('读取图片失败，请重新选择'));
+        reader.readAsDataURL(file);
+      })));
+      if (activeRef.current) edit(current => ({ images: [...current.images, ...added] }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setReadingImages(false);
+    }
+  }
+
+  async function freshContext() {
+    const res = await bridge.prepareAIRequirementContext?.(project.id, sources);
+    if (!res?.ok || !res.token) throw Error(res?.error || '上下文预览不可用');
+    if (activeRef.current) setContext({ token: res.token, counts: res.counts || {}, time: Date.now() });
+    return res.token;
+  }
+
+  async function sendPayload(text: string, sendImages: ChatImage[]) {
+    if (sendingRef.current || !ready || !bridge.aiRequirements) return;
+    const trimmed = text.trim();
+    const usableImages = sources.images === false ? [] : sendImages;
+    if (!trimmed && !usableImages.length) return;
+
+    sendingRef.current = true;
+    setSending(true);
+    setStopping(false);
+    setError('');
+    setElapsedSec(0);
+    setProgress({ phase: 'context' });
+    progressSnapshotRef.current = {};
+
+    const id = crypto.randomUUID();
+    activeRequestIdRef.current = id;
+    setRequestId(id);
+    scrollToLatest();
+
+    const available = Math.max(0, 20 - drafts.length);
+    const visibleDrafts = available ? [...drafts, ...(draft.proposals || []).slice(-available)] : drafts;
+
+    const message: Message = {
+      role: 'user',
+      content: trimmed,
+      images: usableImages,
+      time: new Date().toISOString(),
+    };
+    const previous = outgoing ? [...messages, { ...outgoing, interrupted: true }] : messages;
+    const effectiveImages = usableImages.length ? usableImages : (sources.images === false ? [] : previousImages || []);
+    const discussion = recent.map(({ role, content, images: pics }) => ({
+      role,
+      content: sources.images !== false && pics?.length ? `${content}\n（此消息附有 ${pics.length} 张图片）` : content,
+    }));
+
+    edit({
+      messages: previous,
+      outgoing: message,
+      queued: false,
+      input: '',
+      images: sources.images === false ? sendImages : [],
+    });
+
+    const recordCanceled = () => {
+      const snap = progressSnapshotRef.current;
+      const partialMsgs: Message[] = [{ ...message, interrupted: true }];
+      if (snap.reasoning || snap.reply) {
+        partialMsgs.push({
+          role: 'assistant',
+          content: snap.reply ? `${snap.reply}\n\n*（已中断）*` : '*（生成已中断）*',
+          reasoning: snap.reasoning || undefined,
+          time: new Date().toISOString(),
+          interrupted: true,
+        });
+      }
+      edit({
+        outgoing: undefined,
+        messages: [...previous, ...partialMsgs],
+      });
+    };
+
+    try {
+      await flush();
+      if (!activeRef.current) return;
+      if (canceledIdsRef.current.has(id)) {
+        recordCanceled();
+        return;
+      }
+      const token = context && Date.now() - context.time <= CONTEXT_REFRESH_MS ? context.token : await freshContext();
+      if (!activeRef.current) return;
+      if (canceledIdsRef.current.has(id)) {
+        recordCanceled();
+        return;
+      }
+      const options = effectiveProfile
+        ? {
+            profileId: effectiveProfile.id,
+            model: effectiveProfile.model,
+            reasoningEffort: effectiveProfile.reasoningEffort,
+          }
+        : undefined;
+
+      const call = (ctxToken: string) => bridge.aiRequirements!(
+        project.id,
+        'chat',
+        message.content,
+        discussion,
+        effectiveImages.map(img => img.url),
+        usableImages.length ? 'current' : 'previous',
+        visibleDrafts.map(({ item: { creationUsage: _, ...item } }) => item),
+        ctxToken,
+        id,
+        options
+      );
+
+      let response = await call(token);
+      if (!response?.ok && !response?.canceled && !canceledIdsRef.current.has(id) && /上下文预览已失效/.test(response?.error || '')) {
+        const refreshed = await freshContext();
+        if (!canceledIdsRef.current.has(id)) response = await call(refreshed);
+      }
+
+      if (!activeRef.current) return;
+
+      const wasCanceled = !!response?.canceled || canceledIdsRef.current.has(id);
+      if (wasCanceled) {
+        recordCanceled();
+        return;
+      }
+
+      if (!response?.ok) {
+        throw Error(response?.error || 'AI 需求仅桌面版可用');
+      }
+
+      const replyTime = new Date().toISOString();
+      const reported = response.usage;
+      let turn: Message[] = [];
+
+      if (reported) {
+        const tpmValue = reported.tpm ?? Math.round((reported.tps || 0) * 60);
+        setTurnMetrics(prev => [...prev.slice(-19), {
+          at: Date.now(),
+          inputTokens: reported.inputTokens,
+          outputTokens: reported.outputTokens,
+          elapsedMs: reported.elapsedMs || 1000,
+          tpm: tpmValue,
+          tps: reported.tps || 0,
+        }]);
+      }
+
+      edit(current => {
+        const existing = new Set(current.drafts.map(candidate => candidate.item.id));
+        const combined = [...current.drafts, ...(current.proposals || [])];
+        const revision = response.items ? mergeCandidateReply(visibleDrafts, combined, response.items, replyTime) : undefined;
+        const changes = revision?.changes.map(change => (
+          change.candidateId && !existing.has(change.candidateId) ? { ...change, proposal: true } : change
+        ));
+        const generatedIds = new Set(changes?.filter(change => change.proposal && change.action === '新增').map(change => change.candidateId));
+        const model = response.model?.model;
+        const creationUsage = reported && !reported.estimated && model ? {
+          turnId: id,
+          model,
+          reasoningEffort: response.model?.reasoningEffort,
+          inputTokens: reported.inputTokens,
+          outputTokens: reported.outputTokens,
+        } : undefined;
+
+        turn = [
+          message,
+          {
+            role: 'assistant',
+            content: response.reply || '',
+            reasoning: response.reasoning,
+            toolCalls: response.toolCalls,
+            changes,
+            sourceCounts: response.sourceCounts,
+            model: response.model,
+            time: replyTime,
+          },
+        ];
+
+        const prevUsage = current.usage;
+        const prevUnavailable = !prevUsage && recent.some(m => m.role === 'assistant');
+
+        return {
+          outgoing: undefined,
+          messages: [...previous, ...turn],
+          drafts: revision?.drafts.filter(candidate => existing.has(candidate.item.id)) || current.drafts,
+          proposals: revision?.drafts
+            .filter(candidate => !existing.has(candidate.item.id))
+            .map(candidate => (
+              generatedIds.has(candidate.item.id) && creationUsage
+                ? { ...candidate, item: { ...candidate.item, creationUsage } }
+                : candidate
+            )) || current.proposals,
+          usage: reported ? {
+            contextTokens: reported.contextTokens,
+            tps: reported.tps,
+            tpm: reported.tpm,
+            elapsedMs: reported.elapsedMs,
+            estimated: reported.estimated,
+            inputTokens: (prevUsage?.inputTokens ?? 0) + reported.inputTokens,
+            outputTokens: (prevUsage?.outputTokens ?? 0) + reported.outputTokens,
+            compressedMessages: reported.compressedMessages,
+            estimatedTotals: prevUsage?.estimatedTotals || reported.estimated,
+            partialTotals: prevUsage?.partialTotals || prevUnavailable,
+            model: response.model,
+          } : prevUsage,
+        };
+      });
+
+      try {
+        await flush({ session: draft.id, time: replyTime, title: message.content || '图片讨论', messages: turn });
+      } catch (saveErr) {
+        setError(`已收到回复，但历史记录写入失败：${(saveErr as Error).message}`);
+      }
+    } catch (e) {
+      if (!activeRef.current) return;
+      if (canceledIdsRef.current.has(id)) {
+        recordCanceled();
+      } else {
+        edit(current => {
+          if (current.input || (sources.images !== false && current.images.length)) return { outgoing: undefined };
+          return {
+            outgoing: undefined,
+            input: message.content,
+            images: message.images?.length ? message.images : current.images,
+          };
+        });
+        setError(`${(e as Error).message}`);
+      }
+    } finally {
+      canceledIdsRef.current.delete(id);
+      if (activeRequestIdRef.current === id) activeRequestIdRef.current = '';
+      sendingRef.current = false;
+      if (activeRef.current) {
+        setSending(false);
+        setStopping(false);
+        setRequestId('');
+        setProgress({});
+      }
+    }
+  }
+
+  // 在当前轮次完全中止后，使用最新渲染状态自动发送待插话消息
+  useEffect(() => {
+    if (!sending && pendingInterrupt && ready) {
+      const queued = pendingInterrupt;
+      setPendingInterrupt(null);
+      void sendPayload(queued.text, queued.images);
+    }
+  }, [sending, pendingInterrupt, ready]);
+
+  function handleStop() {
+    const id = activeRequestIdRef.current;
+    if (!id || stopping) return;
+    setStopping(true);
+    setPendingInterrupt(null);
+    canceledIdsRef.current.add(id);
+    void bridge.cancelAIRequirements?.(id).catch(() => {});
+  }
+
+  function handleSubmit() {
+    if (readingImages || !ready) return;
+    if (sending) {
+      if (!hasMessage) return;
+      // 中断插话：先取消当前正在进行的请求，并排入本次插话消息
+      const id = activeRequestIdRef.current;
+      setPendingInterrupt({ text: input, images: [...images] });
+      edit({ input: '', images: [] });
+      if (id) {
+        setStopping(true);
+        canceledIdsRef.current.add(id);
+        void bridge.cancelAIRequirements?.(id).catch(() => {});
+      }
+      return;
+    }
+    if (!hasMessage) return;
+    void sendPayload(input, images);
+  }
+
+  async function submitCandidatesToFlow(items: ChatCandidateItem[]) {
+    const pending = items.filter(item => !receiptOf(item.id) && !submittingIds.has(item.id));
+    if (!pending.length) return;
+    setSubmittingIds(prev => {
+      const next = new Set(prev);
+      pending.forEach(item => next.add(item.id));
+      return next;
+    });
+    setError('');
+    try {
+      await flush();
+      const receipts = await onInsertItems(draft.id, pending);
+      if (receipts.length > 0) {
+        setHighlightItemId(receipts[receipts.length - 1].id);
+        notify(
+          receipts.length === 1
+            ? `已加入需求池：${receipts[0].number}`
+            : `已批量加入 ${receipts.length} 条需求到需求池`
+        );
+      }
+    } catch (e) {
+      setError((e as Error).message || '加入需求池失败');
+    } finally {
+      setSubmittingIds(prev => {
+        const next = new Set(prev);
+        pending.forEach(item => next.delete(item.id));
+        return next;
+      });
+    }
+  }
+
+  async function addChecklistLineToFlow(key: string, text: string) {
+    if (mdReceipts[key] || submittingIds.has(key)) return;
+    setSubmittingIds(prev => new Set(prev).add(key));
+    setError('');
+    try {
+      const receipt = await onQuickAddItem(text);
+      if (receipt) {
+        setMdReceipts(prev => ({ ...prev, [key]: receipt }));
+        setMdChecked(prev => ({ ...prev, [key]: true }));
+        setHighlightItemId(receipt.id);
+        notify(`已加入需求池：${receipt.number}`);
+      }
+    } catch (e) {
+      setError((e as Error).message || '加入需求池失败');
+    } finally {
+      setSubmittingIds(prev => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  }
+
+  // 计算实时 Token / TPM 显示值
+  const usage = draft.usage;
+  const contextPercent = usage ? (100 * usage.contextTokens) / capacity : 0;
+  const { displayTpm, recentWindowTpm } = useMemo(() => {
+    const now = Date.now();
+    const recentTurns = turnMetrics.filter(m => now - m.at <= 60_000);
+    const windowSum = recentTurns.reduce((sum, m) => sum + m.inputTokens + m.outputTokens, 0);
+    const latestTurn = turnMetrics.at(-1);
+    const turnRate = latestTurn?.tpm ?? usage?.tpm ?? (usage?.tps ? usage.tps * 60 : 0);
+    return {
+      displayTpm: recentTurns.length > 1 ? Math.max(windowSum, turnRate) : turnRate,
+      recentWindowTpm: windowSum,
+    };
+  }, [turnMetrics, usage]);
+
+  // 拖拽中间分隔条调整右侧 Flow 宽度
+  function startResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = flowWidth;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(640, Math.max(290, startW - (ev.clientX - startX)));
+      setFlowWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      try { localStorage.setItem(SPLIT_WIDTH_KEY, String(flowWidth)); } catch { /* ignore */ }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  // 持久化拖拽后的宽度
+  useEffect(() => {
+    try { localStorage.setItem(SPLIT_WIDTH_KEY, String(flowWidth)); } catch { /* ignore */ }
+  }, [flowWidth]);
+
+  const unsubmittedCandidates = allCandidates.filter(item => !receiptOf(item.id));
+  const enabledSourceCount = context
+    ? chatSources.filter(([key]) => (key === 'images' ? attached.length : context.counts[key] || 0) > 0).length
+    : 0;
+
+  return (
+    <div className="chat-mode-grid" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${flowWidth}px` }}>
+      <section className="chat-pane" aria-label="AI 需求聊天区">
+        <div className="chat-pane-head">
+          <div className="chat-pane-title">
+            <Wand size={16} />
+            <h2>{project.name}</h2>
+            <span className="chat-mode-tag">需求讨论</span>
+          </div>
+          <div className="chat-pane-actions">
+            {unsubmittedCandidates.length > 0 && !showHistory && (
+              <button
+                type="button"
+                className="btn sm primary"
+                disabled={submittingIds.size > 0}
+                onClick={() => void submitCandidatesToFlow(unsubmittedCandidates)}
+                title="将本轮讨论出的全部未入池需求加入右侧 Flow 需求池"
+              >
+                <Plus size={13} />全部加入需求池 ({unsubmittedCandidates.length})
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn sm"
+              disabled={sending}
+              onClick={() => { setDiscardConfirm(false); setShowHistory(v => !v); }}
+            >
+              <History size={14} />{showHistory ? '返回对话' : '历史'}
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={sending || showHistory || (!messages.length && !allCandidates.length && !input)}
+              onClick={() => setDiscardConfirm(true)}
+            >
+              新建会话
+            </button>
+          </div>
+        </div>
+
+        {discardConfirm && !showHistory && (
+          <div className="chat-discard-bar" role="group" aria-label="确认新建会话">
+            <span>开启新会话将清空当前草稿（历史对话与已入池需求仍会保留）。</span>
+            <div className="chat-discard-actions">
+              <button type="button" className="btn sm" onClick={() => setDiscardConfirm(false)}>取消</button>
+              <button
+                type="button"
+                className="btn sm danger"
+                onClick={() => void persist(null).then(() => {
+                  setDiscardConfirm(false);
+                  setCheckedMap({});
+                  setMdChecked({});
+                  setMdReceipts({});
+                  setTurnMetrics([]);
+                  requestAnimationFrame(() => composerRef.current?.focus());
+                }).catch(e => setError((e as Error).message))}
+              >
+                确认新建
+              </button>
+            </div>
+          </div>
+        )}
+
+        {showHistory ? (
+          <ChatHistoryDrawer projectId={project.id} onClose={() => setShowHistory(false)} />
+        ) : (
+          <>
+            <div
+              className="chat-feed"
+              ref={historyRef}
+              role="log"
+              aria-label="聊天内容"
+              tabIndex={0}
+              onScroll={e => {
+                const list = e.currentTarget;
+                followRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+                setAway(!followRef.current);
+              }}
+            >
+              {!conversation.length && !sending && (
+                <div className="chat-empty">
+                  <span className="chat-empty-icon"><Wand size={22} /></span>
+                  <h3>与需求助手讨论「{project.name}」</h3>
+                  <p>已自动结合项目说明、引导词、近期需求、Git 记录与关键文件。讨论出需求后，可直接点击勾选列表实时加入右侧 Flow 需求池。</p>
+                </div>
+              )}
+
+              {conversation.map((message, msgIdx) => {
+                if (message.role === 'user') {
+                  return (
+                    <article key={msgIdx} className="chat-msg user" aria-label="你的消息">
+                      {message.interrupted && <span className="chat-interrupted-pill">已中断</span>}
+                      {message.content && <div className="chat-plain">{message.content}</div>}
+                      {!!message.images?.length && (
+                        <div className="ai-chat-images">
+                          {message.images.map((img, i) => (
+                            <img key={i} src={img.url} alt={img.name} title={img.name} />
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  );
+                }
+
+                // 收集本条消息关联的需求条目（优先使用最新修订版本）
+                const changeEntries = (message.changes || []).map((change, idx) => {
+                  const id = change.candidateId || `inline-${msgIdx}-${idx}`;
+                  const latest = change.candidateId ? candidateById.get(change.candidateId) : undefined;
+                  const item: ChatCandidateItem = latest || { ...change.item, id };
+                  const receipt = change.candidateId ? receiptOf(change.candidateId) : undefined;
+                  return { id, action: change.action, item, receipt };
+                });
+                // 去重同 ID 变更
+                const uniqueChanges = Array.from(new Map(changeEntries.map(entry => [entry.id, entry])).values());
+                const pendingChanges = uniqueChanges.filter(entry => !entry.receipt);
+                const selectedPending = pendingChanges.filter(entry => checkedMap[entry.id] !== false);
+                const blocks = splitChecklistBlocks(message.content || '', msgIdx);
+
+                return (
+                  <article key={msgIdx} className="chat-msg assistant">
+                    <div className="chat-msg-head">
+                      <strong><Wand size={14} />需求助手</strong>
+                      <div className="chat-msg-meta">
+                        {message.model && <span className="muted">{chatModelLabel(message.model)}</span>}
+                        {message.time && <time dateTime={message.time}>{new Date(message.time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</time>}
+                      </div>
+                    </div>
+
+                    {message.reasoning && (
+                      <details className="chat-reasoning" open={msgIdx === conversation.length - 1}>
+                        <summary>
+                          <ChevronDown size={13} />
+                          <span>思考过程</span>
+                          <span className="muted">· {message.reasoning.length} 字</span>
+                        </summary>
+                        <div className="chat-reasoning-body">{message.reasoning}</div>
+                      </details>
+                    )}
+
+                    {!!message.toolCalls?.length && (
+                      <div className="chat-tool-chips">
+                        {message.toolCalls.map((call, i) => (
+                          <span key={i} className="chat-tool-chip">
+                            <Terminal size={12} />
+                            {call.operations.map(op => TOOL_ACTIONS[op] || op).join(' · ')}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {blocks.map((block, bIdx) => (
+                      block.kind === 'md' ? (
+                        <div
+                          key={bIdx}
+                          className="fb-md chat-md"
+                          dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }}
+                          onClick={e => {
+                            const link = (e.target as HTMLElement).closest('a');
+                            if (!link || !bridge.openExternal) return;
+                            e.preventDefault();
+                            void bridge.openExternal(link.href);
+                          }}
+                        />
+                      ) : (
+                        <div key={bIdx} className="chat-live-checklist" role="group" aria-label="讨论清单">
+                          {block.items.map(task => {
+                            const isChecked = mdChecked[task.key] ?? task.checked;
+                            const addedReceipt = mdReceipts[task.key];
+                            const adding = submittingIds.has(task.key);
+                            return (
+                              <div key={task.key} className={`chat-check-row${isChecked ? ' checked' : ''}${addedReceipt ? ' added' : ''}`}>
+                                <label className="chat-check-label">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={e => setMdChecked(prev => ({ ...prev, [task.key]: e.target.checked }))}
+                                  />
+                                  <span>{task.text}</span>
+                                </label>
+                                {addedReceipt ? (
+                                  <button
+                                    type="button"
+                                    className="btn sm chat-added-badge"
+                                    onClick={() => setHighlightItemId(addedReceipt.id)}
+                                  >
+                                    <Check size={12} />{addedReceipt.number}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn sm chat-add-btn"
+                                    disabled={adding}
+                                    onClick={() => void addChecklistLineToFlow(task.key, task.text)}
+                                  >
+                                    <Plus size={12} />{adding ? '加入中…' : '加入需求池'}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )
+                    ))}
+
+                    {uniqueChanges.length > 0 && (
+                      <div className="chat-req-checklist" role="region" aria-label="讨论出的需求勾选列表">
+                        <div className="chat-req-checklist-head">
+                          <strong><CheckSquare size={14} />讨论出的需求 · {uniqueChanges.length} 条</strong>
+                          {pendingChanges.length > 0 && (
+                            <div className="chat-req-checklist-actions">
+                              <button
+                                type="button"
+                                className="btn sm plain"
+                                onClick={() => {
+                                  const allChecked = selectedPending.length === pendingChanges.length;
+                                  setCheckedMap(prev => {
+                                    const next = { ...prev };
+                                    for (const entry of pendingChanges) next[entry.id] = !allChecked;
+                                    return next;
+                                  });
+                                }}
+                              >
+                                {selectedPending.length === pendingChanges.length ? '取消全选' : '全选'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn sm primary"
+                                disabled={!selectedPending.length || submittingIds.size > 0}
+                                onClick={() => void submitCandidatesToFlow(selectedPending.map(e => e.item))}
+                              >
+                                <Plus size={12} />加入已选 ({selectedPending.length})
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="chat-req-checklist-items">
+                          {uniqueChanges.map(({ id, action, item, receipt }) => {
+                            const checked = !receipt && checkedMap[id] !== false;
+                            const isSubmitting = submittingIds.has(id);
+                            return (
+                              <div key={id} className={`chat-req-item${receipt ? ' submitted' : checked ? ' selected' : ''}`}>
+                                <div className="chat-req-item-main">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`勾选需求：${item.title || item.body.slice(0, 30)}`}
+                                    checked={!!receipt || checked}
+                                    disabled={!!receipt || isSubmitting}
+                                    onChange={e => setCheckedMap(prev => ({ ...prev, [id]: e.target.checked }))}
+                                  />
+                                  <div className="chat-req-item-content">
+                                    <div className="chat-req-item-meta">
+                                      <span className={`badge ${item.type}`}>{candidateKinds[item.type] || item.type}</span>
+                                      <span className="priority">{item.priority}</span>
+                                      <span className="muted">{action}</span>
+                                      <strong className="chat-req-item-title">{item.title || '未命名需求'}</strong>
+                                    </div>
+                                    <p className="chat-req-item-body">{item.body}</p>
+                                    {item.criteria.some(Boolean) && (
+                                      <details className="chat-req-criteria">
+                                        <summary>验收条件（{item.criteria.filter(Boolean).length} 项）</summary>
+                                        <ul>
+                                          {item.criteria.filter(Boolean).map((c, idx) => <li key={idx}>{c}</li>)}
+                                        </ul>
+                                      </details>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="chat-req-item-cta">
+                                  {receipt ? (
+                                    <button
+                                      type="button"
+                                      className="btn sm chat-added-badge"
+                                      title="已在右侧 Flow 需求池中，点击高亮定位"
+                                      onClick={() => setHighlightItemId(receipt.id)}
+                                    >
+                                      <Check size={12} />已入池 {receipt.number}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn sm"
+                                      disabled={isSubmitting}
+                                      onClick={() => void submitCandidatesToFlow([item])}
+                                    >
+                                      <Plus size={12} />{isSubmitting ? '加入中…' : '加入需求池'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+
+              {sending && (
+                <article className="chat-msg assistant streaming" aria-live="polite">
+                  <div className="chat-msg-head">
+                    <strong>
+                      <RefreshCw size={14} className="terminal-loading-spinner" />
+                      {stopping ? '正在中断…' : (PROGRESS_LABELS[progress.phase || 'context'] || '正在生成…')}
+                    </strong>
+                    <span className="muted chat-elapsed">{elapsedSec.toFixed(1)}s</span>
+                  </div>
+                  {(progress.reasoning || (progress.phase === 'reasoning' && progress.text)) && (
+                    <div className="chat-reasoning live">
+                      <div className="chat-reasoning-label">思考过程（实时）</div>
+                      <div className="chat-reasoning-body" ref={liveReasoningRef}>
+                        {progress.reasoning || progress.text}
+                      </div>
+                    </div>
+                  )}
+                  {progress.reply && (
+                    <div
+                      className="fb-md chat-md"
+                      dangerouslySetInnerHTML={{ __html: renderMarkdown(progress.reply) }}
+                    />
+                  )}
+                </article>
+              )}
+            </div>
+
+            {away && (
+              <button type="button" className="btn sm chat-scroll-latest" onClick={scrollToLatest}>
+                <ChevronDown size={13} />回到最新
+              </button>
+            )}
+
+            {(warning || error || contextError) && (
+              <div className="chat-alerts" role="alert">
+                {warning && <p>{warning}</p>}
+                {error && <p>{error}</p>}
+                {contextError && <p>上下文准备失败：{contextError}</p>}
+              </div>
+            )}
+
+            {/* Harness 风格底部输入框 */}
+            <div className="harness-composer-wrap" ref={popoverRootRef}>
+              {openPopover === 'model' && (
+                <div className="harness-popover harness-popover-left" role="menu" aria-label="选择模型配置">
+                  <div className="harness-popover-head">
+                    <strong>选择 AI 模型</strong>
+                    <button type="button" className="btn sm plain" onClick={() => { setOpenPopover(null); onOpenSettings(); }}>
+                      <Settings size={13} />管理配置
+                    </button>
+                  </div>
+                  <div className="harness-model-list">
+                    {!profiles.length && (
+                      <p className="settings-hint">尚未配置 AI 供应商，请前往设置添加。</p>
+                    )}
+                    {profiles.map(profile => {
+                      const info = profileLabel(profile);
+                      const isCurrent = effectiveProfile?.id === profile.id;
+                      return (
+                        <button
+                          key={profile.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isCurrent}
+                          className={`harness-model-option${isCurrent ? ' active' : ''}`}
+                          onClick={() => selectProfile(profile.id || '')}
+                        >
+                          <div className="harness-model-text">
+                            <strong>{info.title}</strong>
+                            <small>{info.detail}</small>
+                          </div>
+                          {isCurrent && <Check size={14} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {openPopover === 'sources' && (
+                <div className="harness-popover harness-popover-left" role="dialog" aria-label="上下文来源设置">
+                  <div className="harness-popover-head">
+                    <strong>本轮上下文来源</strong>
+                    <button
+                      type="button"
+                      className="btn sm plain"
+                      disabled={sending}
+                      onClick={() => { setContext(undefined); setRefreshContext(v => v + 1); }}
+                    >
+                      <RefreshCw size={12} />刷新
+                    </button>
+                  </div>
+                  <div className="harness-sources-list">
+                    {chatSources.map(([key, label]) => (
+                      <div className="ai-chat-source-row" key={key}>
+                        <label className="switch">
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            checked={sources[key] !== false}
+                            disabled={sending}
+                            onChange={e => void changeSource(key, e.target.checked)}
+                          />
+                          <span className="slider" aria-hidden="true" />
+                          {label}
+                        </label>
+                        <span className="muted">
+                          {sources[key] === false ? '已关' : key === 'images' ? attached.length : context ? (context.counts[key] || 0) : '…'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {openPopover === 'tokens' && (
+                <div className="harness-popover harness-popover-right" role="dialog" aria-label="Token 与 TPM 详情">
+                  <div className="harness-popover-head">
+                    <strong>Token 与速率统计</strong>
+                    {usage?.model && <span className="muted">{chatModelLabel(usage.model)}</span>}
+                  </div>
+                  <div className="harness-token-detail">
+                    <div className="harness-token-row">
+                      <span>上下文占用</span>
+                      <strong>
+                        {usage?.estimated ? '约 ' : ''}
+                        {(usage?.contextTokens ?? 0).toLocaleString()} / {capacity.toLocaleString()}
+                        （{contextPercent.toFixed(1)}%）
+                      </strong>
+                    </div>
+                    <progress aria-label="上下文占用比例" max={100} value={Math.min(100, contextPercent)} />
+                    <div className="harness-token-grid">
+                      <div><span>累计输入</span><strong>{(usage?.inputTokens ?? 0).toLocaleString()}</strong></div>
+                      <div><span>累计输出</span><strong>{(usage?.outputTokens ?? 0).toLocaleString()}</strong></div>
+                      <div><span>最近 TPM</span><strong>{displayTpm > 0 ? Math.round(displayTpm).toLocaleString() : '—'}</strong></div>
+                      <div><span>输出 TPS</span><strong>{usage?.tps ? `${usage.tps.toFixed(1)}/s` : '—'}</strong></div>
+                    </div>
+                    {recentWindowTpm > 0 && (
+                      <p className="settings-hint">近 1 分钟总吞吐：{recentWindowTpm.toLocaleString()} Token</p>
+                    )}
+                    {!!usage?.compressedMessages && (
+                      <p className="settings-hint">已自动压缩 {usage.compressedMessages} 条早期历史消息。</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <form
+                className={`harness-composer${sending ? ' is-streaming' : ''}`}
+                onSubmit={e => { e.preventDefault(); handleSubmit(); }}
+              >
+                {sending && (
+                  <div className="harness-stream-banner">
+                    <span className="harness-stream-dot" />
+                    <span>{stopping ? '正在中断生成…' : '模型回复中 · 直接输入并回车可中断插话'}</span>
+                  </div>
+                )}
+
+                {!!images.length && (
+                  <div className="ai-chat-images harness-images">
+                    {images.map((img, index) => (
+                      <div key={index}>
+                        <img src={img.url} alt={img.name} title={img.name} />
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`移除图片 ${index + 1}`}
+                          onClick={() => edit({ images: images.filter((_, n) => n !== index) })}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <textarea
+                  ref={composerRef}
+                  className="harness-input"
+                  rows={2}
+                  maxLength={20000}
+                  value={input}
+                  placeholder={sending ? '输入新内容，按 Enter 立即中断并插话…' : '描述想法、问题或待梳理的需求…（Enter 发送，Shift+Enter 换行）'}
+                  onChange={e => edit({ input: e.target.value })}
+                  onCompositionStart={() => { composingRef.current = true; }}
+                  onCompositionEnd={() => { composingRef.current = false; }}
+                  onBlur={() => { composingRef.current = false; }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && !e.shiftKey && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                      e.preventDefault();
+                      handleSubmit();
+                    }
+                  }}
+                  onPaste={e => {
+                    if (readingImages) return;
+                    const files = Array.from(e.clipboardData.files).filter(file => file.type.startsWith('image/'));
+                    if (files.length) {
+                      e.preventDefault();
+                      void addImages(files);
+                    }
+                  }}
+                />
+
+                <div className="harness-bar">
+                  <div className="harness-bar-left">
+                    <button
+                      type="button"
+                      className={`harness-pill${openPopover === 'model' ? ' on' : ''}`}
+                      aria-expanded={openPopover === 'model'}
+                      title="切换聊天模型"
+                      onClick={() => setOpenPopover(v => v === 'model' ? null : 'model')}
+                    >
+                      <Cpu size={13} />
+                      <span className="harness-pill-label">
+                        {effectiveProfile ? profileLabel(effectiveProfile).title : '未配置模型'}
+                      </span>
+                      <ChevronDown size={12} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`harness-pill${openPopover === 'sources' ? ' on' : ''}`}
+                      aria-expanded={openPopover === 'sources'}
+                      title="配置本轮上下文来源"
+                      onClick={() => setOpenPopover(v => v === 'sources' ? null : 'sources')}
+                    >
+                      <Layers size={13} />
+                      <span>来源 {context ? `${enabledSourceCount} 类` : '…'}</span>
+                    </button>
+
+                    <input
+                      ref={fileInputRef}
+                      className="visually-hidden"
+                      tabIndex={-1}
+                      type="file"
+                      accept={IMAGE_TYPES.join(',')}
+                      multiple
+                      disabled={readingImages}
+                      onChange={e => { void addImages(Array.from(e.target.files || [])); e.target.value = ''; }}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn harness-icon"
+                      aria-label="插入图片"
+                      title="插入或粘贴图片（最多 4 张、5 MB）"
+                      disabled={readingImages}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <ImageIcon size={15} />
+                    </button>
+                  </div>
+
+                  <div className="harness-bar-right">
+                    <button
+                      type="button"
+                      className={`harness-metrics${openPopover === 'tokens' ? ' on' : ''}`}
+                      aria-expanded={openPopover === 'tokens'}
+                      title={`累计输入 ${(usage?.inputTokens ?? 0).toLocaleString()} · 累计输出 ${(usage?.outputTokens ?? 0).toLocaleString()} · TPM ${displayTpm > 0 ? Math.round(displayTpm).toLocaleString() : '—'} · 上下文 ${contextPercent.toFixed(1)}%`}
+                      onClick={() => setOpenPopover(v => v === 'tokens' ? null : 'tokens')}
+                    >
+                      <span>入 {formatCompactNumber(usage?.inputTokens ?? 0)}</span>
+                      <span className="sep">·</span>
+                      <span>出 {formatCompactNumber(usage?.outputTokens ?? 0)}</span>
+                      <span className="sep">·</span>
+                      <span>TPM {displayTpm > 0 ? formatCompactNumber(displayTpm) : '—'}</span>
+                    </button>
+
+                    {sending ? (
+                      <div className="harness-send-group">
+                        <button
+                          type="button"
+                          className="btn sm harness-stop"
+                          disabled={stopping}
+                          onClick={handleStop}
+                          title="中断当前回复"
+                        >
+                          <Square size={12} />{stopping ? '中断中' : '中断'}
+                        </button>
+                        {hasMessage && (
+                          <button
+                            type="submit"
+                            className="btn sm primary"
+                            disabled={stopping || readingImages}
+                            title="中断当前回复并立即发送插话"
+                          >
+                            <Send size={13} />插话
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="submit"
+                        className="btn sm primary"
+                        disabled={!ready || readingImages || !hasMessage || !bridge.aiRequirements}
+                      >
+                        <Send size={13} />发送
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </form>
+            </div>
+          </>
+        )}
+      </section>
+
+      <div
+        className="chat-mode-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整聊天区与右侧流程区宽度"
+        title="拖拽调整宽度，双击恢复默认"
+        onPointerDown={startResize}
+        onDoubleClick={() => setFlowWidth(390)}
+      />
+
+      <ChatFlowPanel
+        project={project}
+        agentSession={agentSession}
+        busy={busy}
+        highlightItemId={highlightItemId}
+        onClearHighlight={() => setHighlightItemId(undefined)}
+        onNewItem={onNewItem}
+        onOpenDetail={onOpenDetail}
+        onScheduleItem={onScheduleItem}
+        onSubmitVerify={onSubmitVerify}
+        onRevertItem={onRevertItem}
+        onVerifyPass={onVerifyPass}
+        onVerifyFail={onVerifyFail}
+        onReopenArchived={onReopenArchived}
+        onCopyPrompt={onCopyPrompt}
+      />
+    </div>
+  );
+}
+
+export function ChatMode(props: ChatModeProps) {
+  // 以 project.id 为 key，确保切换项目时草稿、上下文和流式状态完全隔离
+  return <ChatModeSession key={props.project.id} {...props} />;
+}

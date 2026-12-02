@@ -13,7 +13,7 @@ import { publishProject } from './publish';
 import { AgentTerminal, PublishTerminal, useTerminalSetting, agentNeedsInput } from './publish-terminal';
 import {
   Check, ChevronDown, Download, FileText, Folder, FolderOpen, HelpCircle, History,
-  Layers, Maximize2, Play, Plus, RefreshCw, Rocket, Search, Server, Terminal, Trash, X, ImageIcon, Settings, EyeOff, BarChart
+  Layers, Maximize2, MessageSquare, Play, Plus, RefreshCw, Rocket, Search, Server, Terminal, Trash, X, ImageIcon, Settings, EyeOff, BarChart
 } from './icons';
 import { HelpOverlay } from './help';
 import { UpdateButton } from './update';
@@ -21,7 +21,8 @@ import { ProjectBrowser } from './browser';
 import { SettingsPage, settingsTabs, type SettingsPageHandle } from './settings';
 import { GuidanceField, FileMentionTextarea } from './guide-fields';
 import { AIRequirements } from './ai-requirements';
-import type { ChatSubmissionReceipt } from '../core/ai-chat';
+import { ChatMode } from './chat-mode';
+import type { ChatCandidateItem, ChatSubmissionReceipt } from '../core/ai-chat';
 import { ProjectCreate } from './project-create';
 import { ProjectManager } from './project-manager';
 import { SSHDirectory, isSSH } from './ssh-directory';
@@ -156,7 +157,11 @@ export default function App() {
   const [modsUpdates, setModsUpdates] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
-  const [mode, setMode] = useState<'FLOW' | 'CONTENT' | 'SETTINGS' | 'STATS' | 'EXECUTING'>('FLOW');
+  const [mode, setMode] = useState<'FLOW' | 'CHAT' | 'CONTENT' | 'SETTINGS' | 'STATS' | 'EXECUTING'>('FLOW');
+  const mainModeRef = useRef<'FLOW' | 'CHAT'>('FLOW');
+  useEffect(() => {
+    if (mode === 'FLOW' || mode === 'CHAT') mainModeRef.current = mode;
+  }, [mode]);
   const [deleting, setDeleting] = useState<Project | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string } | null>(null); // REQ-111 文件夹删除确认
   const [targetProject, setTargetProject] = useState('');
@@ -350,13 +355,46 @@ export default function App() {
   }
 
   function switchProject(id: string) {
-    setMode('FLOW');
+    setMode(current => current === 'CHAT' ? 'CHAT' : 'FLOW');
     setNewMenu(false);
     setBackgroundEditing(false);
     setPid(id); setSelected([]); setBatchId(''); setQuery(''); setTabState(savedTab(id));
     setBrowserOpen(false); setTypeFilter('all'); setArchiveDate(''); setArchiveBatchId('');
     setPublishConfirm(false); setPublishScript('');
     void load({ quiet: true }); // REQ-076：切换项目时立即刷新 flow 状态
+  }
+
+  async function insertChatCandidates(session: string, items: ChatCandidateItem[]): Promise<ChatSubmissionReceipt[]> {
+    if (!p) throw Error('项目已不存在');
+    const r = await act({
+      op: 'aiCandidateSubmit',
+      project: p.id,
+      chatSession: session,
+      items: items.map(item => ({ ...item, criteria: item.criteria.join('\n') })),
+    }, true);
+    if (!r) throw Error('加入需求池失败，请重试');
+    const updated = r.projects.find(project => project.id === p.id);
+    const receipts = items.map(item => updated?.aiCandidateReceipts?.[`${session}/${item.id}`]);
+    if (!updated || receipts.some(receipt => !receipt)) throw Error('未收到入池编号，请重试');
+    return receipts as ChatSubmissionReceipt[];
+  }
+
+  async function quickAddChatRequirement(body: string, title = ''): Promise<ChatSubmissionReceipt | null> {
+    if (!p) return null;
+    const r = await act({
+      op: 'item',
+      project: p.id,
+      title,
+      body,
+      type: 'feature',
+      priority: 'P1',
+      executor: 'ai',
+      criteria: '',
+    }, true);
+    if (!r) return null;
+    const updated = r.projects.find(project => project.id === p.id);
+    const added = updated?.items[updated.items.length - 1];
+    return added ? { id: added.id, number: added.number } : null;
   }
 
   async function openAIWorkspace() {
@@ -986,7 +1024,7 @@ export default function App() {
       if (target?.closest('.xterm, [data-shortcut-capture="true"]')) return;
       if (!matchesShortcut(e, binding)) return;
       e.preventDefault();
-      if (mode !== 'FLOW') setMode('FLOW');
+      if (mode !== 'FLOW' && mode !== 'CHAT') setMode(mainModeRef.current);
       edit();
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1330,13 +1368,24 @@ export default function App() {
       </aside>
 
       <div className="main-column">
-      <main className={"main" + (mode === 'FLOW' ? ' flow-main' : '')}>
+      <main className={"main" + (mode === 'FLOW' ? ' flow-main' : mode === 'CHAT' ? ' chat-main' : '')}>
         <header className="top">
           <div className="save">
             {remoteSyncing
               ? <span className="remote-syncing" role="status"><RefreshCw size={14} className="terminal-loading-spinner" />正在连接 Server Agent…</span>
               : <><Check size={14} />{saved}</>}
             <button className="icon-btn" aria-label="刷新数据" title="数据每 15 秒自动刷新，点击立即刷新" onClick={() => void load()}><RefreshCw size={15} /></button>
+            <button
+              type="button"
+              className={'mode-switch-btn' + (mode === 'CHAT' ? ' on' : '')}
+              aria-pressed={mode === 'CHAT'}
+              aria-label={mode === 'CHAT' ? '切回标准工作台模式' : '切换为聊天模式'}
+              title={mode === 'CHAT' ? '切回标准工作台模式' : '切换为三屏聊天模式（菜单 / 聊天 / Flow 流程）'}
+              onClick={() => { setNewMenu(false); setMode(current => current === 'CHAT' ? 'FLOW' : 'CHAT'); }}
+            >
+              <MessageSquare size={14} />
+              <span>{mode === 'CHAT' ? '退出聊天' : '聊天模式'}</span>
+            </button>
           </div>
           {windowBar}
         </header>
@@ -1349,12 +1398,12 @@ export default function App() {
         )}
 
         {mode === 'SETTINGS' && settingsModsTab && <ModsPage tab={settingsTab} projectDir={p?.dir} onUpdateCountChange={setModsUpdates} notify={notify} />}
-        {mode === 'SETTINGS' ? <div className="settings-host" style={settingsModsTab ? { display: 'none' } : undefined}><SettingsPage ref={settingsPage} tab={settingsTab} project={p} onBusyChange={setSettingsBusy} onLeave={() => { setMode('FLOW'); void load({ quiet: true }); }} notify={notify} onArchived={() => void load({ quiet: true })} onExport={async () => {
+        {mode === 'SETTINGS' ? <div className="settings-host" style={settingsModsTab ? { display: 'none' } : undefined}><SettingsPage ref={settingsPage} tab={settingsTab} project={p} onBusyChange={setSettingsBusy} onLeave={() => { setMode(mainModeRef.current); void load({ quiet: true }); }} notify={notify} onArchived={() => void load({ quiet: true })} onExport={async () => {
           const result = await bridge.getWorkspace();
           if (!result.ok) throw Error(result.error || '读取工作区失败');
           download(JSON.stringify(result.state, null, 2), 'reqflow-backup.json');
           notify('全部数据已导出');
-        }} /></div> : mode === 'STATS' ? <div className="stats-page"><div className="stats-page-heading"><div><h1><BarChart size={22} />数据看板</h1><p>查看需求增长与 AI 执行情况</p></div><button className="btn" onClick={() => setMode('FLOW')}><FolderOpen />返回项目</button></div><StatsPanel workspace={data} /></div> : mode === 'EXECUTING' ? <div className="stats-page execution-page"><div className="stats-page-heading"><div><h1><Play size={22} />执行中</h1><p>{globalExecuting.length} 条任务 · {new Set(globalExecuting.map(entry => entry.project.id)).size} 个项目</p></div><button className="btn" onClick={() => setMode('FLOW')}><FolderOpen />返回项目</button></div><div className="segmented" aria-label="执行状态"><button aria-pressed={executionView === 'executing'} onClick={() => setExecutionView('executing')}>执行中 · {globalExecuting.length}</button><button aria-pressed={executionView === 'pending'} onClick={() => setExecutionView('pending')}>待验证 {globalPending.length > 0 && <span className="pending-count">{globalPending.length}</span>}</button></div><div className="execution-list">{executionView === 'pending' ? <>{!globalPending.length && <div className="empty">暂无待验证需求</div>}{globalPending.map(({ project, item }) => <article className="req-card" key={item.id}><div className="card-body"><div className="meta"><button className="btn" onClick={() => { switchProject(project.id); setTabState('pending_verification'); }}>{project.name}</button><code>{item.number}</code><span className="status pending_verification">待验证</span></div><p className="body-copy">{item.title || item.body}</p><VerificationVersions item={item} /></div></article>)}</> : <>
+        }} /></div> : mode === 'STATS' ? <div className="stats-page"><div className="stats-page-heading"><div><h1><BarChart size={22} />数据看板</h1><p>查看需求增长与 AI 执行情况</p></div><button className="btn" onClick={() => setMode(mainModeRef.current)}><FolderOpen />返回项目</button></div><StatsPanel workspace={data} /></div> : mode === 'EXECUTING' ? <div className="stats-page execution-page"><div className="stats-page-heading"><div><h1><Play size={22} />执行中</h1><p>{globalExecuting.length} 条任务 · {new Set(globalExecuting.map(entry => entry.project.id)).size} 个项目</p></div><button className="btn" onClick={() => setMode(mainModeRef.current)}><FolderOpen />返回项目</button></div><div className="segmented" aria-label="执行状态"><button aria-pressed={executionView === 'executing'} onClick={() => setExecutionView('executing')}>执行中 · {globalExecuting.length}</button><button aria-pressed={executionView === 'pending'} onClick={() => setExecutionView('pending')}>待验证 {globalPending.length > 0 && <span className="pending-count">{globalPending.length}</span>}</button></div><div className="execution-list">{executionView === 'pending' ? <>{!globalPending.length && <div className="empty">暂无待验证需求</div>}{globalPending.map(({ project, item }) => <article className="req-card" key={item.id}><div className="card-body"><div className="meta"><button className="btn" onClick={() => { switchProject(project.id); setTabState('pending_verification'); }}>{project.name}</button><code>{item.number}</code><span className="status pending_verification">待验证</span></div><p className="body-copy">{item.title || item.body}</p><VerificationVersions item={item} /></div></article>)}</> : <>
           {globalExecuting.some(({ item }) => !!activeAIExecution(item)) && <div className="settings-actions"><label className="check-label"><input type="checkbox" checked={globalExecuting.filter(({ item }) => !!activeAIExecution(item)).every(({ project, item }) => globalSelected.includes(project.id + ':' + item.id))} onChange={e => setGlobalSelected(e.target.checked ? globalExecuting.filter(({ item }) => !!activeAIExecution(item)).map(({ project, item }) => project.id + ':' + item.id) : [])} />全选可释放任务</label><button className="btn" disabled={busy || !globalSelected.length} onClick={() => setBulkConfirm('global')}>批量释放 · 已选 {globalSelected.length} 条</button></div>}
           {!globalExecuting.length && <div className="empty">暂无执行中的任务</div>}
           {globalExecuting.map(({ project, item: i }) => {
@@ -1370,7 +1419,26 @@ export default function App() {
               <div className="card-actions"><button className="btn" onClick={() => { switchProject(project.id); setTabState('executing'); }}>进入项目</button></div>
             </div></article>;
           })}
-        </>}</div></div> : mode === 'CONTENT' ? <ContentWorkspace projects={data.projects} prompts={data.contextPrompts || []} busy={busy} apply={act} notify={notify} /> : <>
+        </>}</div></div> : mode === 'CONTENT' ? <ContentWorkspace projects={data.projects} prompts={data.contextPrompts || []} busy={busy} apply={act} notify={notify} /> : mode === 'CHAT' && p ? (
+          <ChatMode
+            project={p}
+            agentSession={agentSession}
+            busy={busy}
+            onInsertItems={insertChatCandidates}
+            onQuickAddItem={quickAddChatRequirement}
+            onOpenSettings={() => { setSettingsTab('ai'); setMode('SETTINGS'); }}
+            onOpenDetail={item => { setEditing(item); setModal('detail'); }}
+            onNewItem={() => edit()}
+            onScheduleItem={item => void generate([item.id])}
+            onSubmitVerify={item => void submitItem(item)}
+            onRevertItem={item => void revertItem(item)}
+            onVerifyPass={item => void recordPass(item)}
+            onVerifyFail={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('verify'); }}
+            onReopenArchived={item => { setEditing(item); setNote(''); setModal('regress'); }}
+            onCopyPrompt={items => void copyPrompt(items)}
+            notify={notify}
+          />
+        ) : <>
         <section className="title-row">
           <div>
             <div className="eyebrow">PROJECT WORKSPACE</div>

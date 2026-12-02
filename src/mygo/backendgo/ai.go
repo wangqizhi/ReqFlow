@@ -2,6 +2,7 @@ package backendgo
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -16,8 +17,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
+
+var errAIRequestCanceled = errors.New("AI 请求已中断")
 
 type AIRequestEvent struct {
 	Phase           string `json:"phase"`
@@ -31,12 +35,14 @@ func RequestAI(s AISettings, system, content string, trace func(AIRequestEvent))
 }
 
 type aiRequestContext struct {
-	sessionID    string
-	version      string
-	requirements *aiRequirementToolResponse
-	withoutTools bool
-	chatUsage    *aiChatUsage
-	progress     func(phase, text string)
+	ctx            context.Context
+	sessionID      string
+	version        string
+	requirements   *aiRequirementToolResponse
+	withoutTools   bool
+	chatUsage      *aiChatUsage
+	progress       func(phase, text string)
+	streamSnapshot func(reasoning, reply string)
 }
 
 func openCodeGoURL(u *url.URL) bool {
@@ -123,6 +129,10 @@ func (image aiImage) anthropicBlock() map[string]any {
 }
 
 func requestAI(s AISettings, system, content string, trace func(AIRequestEvent), requestContext aiRequestContext, images ...aiImage) (text string, err error) {
+	ctx := requestContext.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if s.Kind == "cli" {
 		// Log the effective Codex effort, including the lowest-level fallback.
 		if s.CLI == "codex" {
@@ -130,7 +140,7 @@ func requestAI(s AISettings, system, content string, trace func(AIRequestEvent),
 				s.ReasoningEffort = level
 			}
 		}
-		return requestCLI(s, system, content, trace, images...)
+		return requestCLIWithContext(ctx, s, system, content, trace, images...)
 	}
 	if s.URL == "" || s.APIKey == "" || s.Model == "" {
 		return "", errors.New("请在设置中填写并保存调用 URL、API Key 和模型名称")
@@ -202,7 +212,7 @@ func requestAI(s AISettings, system, content string, trace func(AIRequestEvent),
 		if err != nil {
 			return nil, err
 		}
-		request, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(raw))
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(raw))
 		if err != nil {
 			return nil, err
 		}
@@ -226,6 +236,9 @@ func requestAI(s AISettings, system, content string, trace func(AIRequestEvent),
 		response, err = post()
 	}
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", errAIRequestCanceled
+		}
 		if e, ok := err.(interface{ Timeout() bool }); ok && e.Timeout() {
 			return "", errors.New("AI 调用超时，请重试")
 		}
@@ -242,13 +255,19 @@ func requestAI(s AISettings, system, content string, trace func(AIRequestEvent),
 	}
 	var data map[string]any
 	if strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
-		data, err = readAIChatStream(response.Body, anthropic, requestContext.progress)
+		data, err = readAIChatStreamWithSnapshot(response.Body, anthropic, requestContext.progress, requestContext.streamSnapshot)
 		if err != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return "", errAIRequestCanceled
+			}
 			return "", err
 		}
 	} else {
 		raw, readErr := io.ReadAll(io.LimitReader(response.Body, 8*1024*1024+1))
 		if readErr != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return "", errAIRequestCanceled
+			}
 			return "", errors.New("读取 AI 响应失败")
 		}
 		if len(raw) > 8*1024*1024 {
@@ -649,19 +668,51 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	context := map[string]any{"mode": mode, "instruction": instruction, "discussion": discussion}
+	if opts := aiMap(aiArg(args, 9)); opts != nil {
+		if profileID := strings.TrimSpace(aiString(opts["profileId"])); profileID != "" {
+			matched := false
+			for _, profile := range s.Profiles {
+				if profile.ID == profileID {
+					logging, capacity, profiles, activeID := s.RequestLogging, s.ChatContextTokens, s.Profiles, s.ActiveProfileID
+					s = profile
+					s.RequestLogging = logging
+					s.ChatContextTokens = capacity
+					s.Profiles = profiles
+					s.ActiveProfileID = activeID
+					matched = true
+					break
+				}
+			}
+			if !matched && s.ID != profileID {
+				return nil, errors.New("所选 AI 配置不存在，请重新选择")
+			}
+		}
+		if model := strings.TrimSpace(aiString(opts["model"])); model != "" {
+			if s.Kind == "cli" && !cliModelPattern.MatchString(model) {
+				return nil, errors.New("CLI 模型名称只能包含字母、数字及 . _ : / @ + -")
+			}
+			s.Model = model
+		}
+		if effort := strings.TrimSpace(aiString(opts["reasoningEffort"])); effort != "" {
+			if !validReasoningEffort(effort) {
+				return nil, errors.New("思考等级无效")
+			}
+			s.ReasoningEffort = effort
+		}
+	}
+	contextMap := map[string]any{"mode": mode, "instruction": instruction, "discussion": discussion}
 	for key, value := range prepared.fields {
-		context[key] = value
+		contextMap[key] = value
 	}
 	system := aiRequirementSystem
 	if chat {
 		system = aiRequirementChatSystem
-		context["currentDrafts"] = drafts
+		contextMap["currentDrafts"] = drafts
 		if requirementClarificationAsked(discussion) {
-			context["clarificationAsked"] = true
+			contextMap["clarificationAsked"] = true
 		}
 		if len(images) > 0 {
-			context["imageTurn"] = imageTurn
+			contextMap["imageTurn"] = imageTurn
 		}
 	}
 
@@ -675,9 +726,30 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	if chat {
 		requestID := aiString(aiArg(args, 8))
 		if chatProgressID.MatchString(requestID) {
-			defer b.aiRequirementProgress.Delete(requestID)
+			reqCtx, cancel := context.WithCancel(context.Background())
+			b.aiRequirementCancels.Store(requestID, cancel)
+			defer func() {
+				cancel()
+				b.aiRequirementCancels.Delete(requestID)
+				b.aiRequirementProgress.Delete(requestID)
+			}()
+			requestContext.ctx = reqCtx
+			var progressMu sync.Mutex
+			live := chatProgress{Phase: "context", StartedAt: time.Now().UnixMilli()}
+			b.aiRequirementProgress.Store(requestID, live)
 			requestContext.progress = func(phase, text string) {
-				b.aiRequirementProgress.Store(requestID, chatProgress{phase, text})
+				progressMu.Lock()
+				live.Phase, live.Text = phase, text
+				snap := live
+				progressMu.Unlock()
+				b.aiRequirementProgress.Store(requestID, snap)
+			}
+			requestContext.streamSnapshot = func(reasoning, reply string) {
+				progressMu.Lock()
+				live.Reasoning, live.Reply = reasoning, reply
+				snap := live
+				progressMu.Unlock()
+				b.aiRequirementProgress.Store(requestID, snap)
 			}
 			log := trace
 			progress := requestContext.progress
@@ -700,16 +772,16 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	var estimatedInput, compressed int
 	send := func(prompt string) (string, error) {
 		if !chat {
-			payload, _ := json.Marshal(context)
+			payload, _ := json.Marshal(contextMap)
 			return requestAI(s, prompt, string(payload), trace, requestContext, images...)
 		}
-		delete(context, "earlierDiscussionExcerpts")
+		delete(contextMap, "earlierDiscussionExcerpts")
 		budgetPrompt := prompt
 		if requestContext.requirements != nil && !requestContext.withoutTools {
 			definition, _ := json.Marshal(aiRequirementToolDefinition(s.Format == "anthropic"))
 			budgetPrompt += string(definition)
 		}
-		payload, tokens, count, err := budgetChatHistory(context, discussion, budgetPrompt, len(images), s.chatContextCapacity())
+		payload, tokens, count, err := budgetChatHistory(contextMap, discussion, budgetPrompt, len(images), s.chatContextCapacity())
 		if err != nil {
 			return "", err
 		}
@@ -718,14 +790,18 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 	}
 	started := time.Now()
 	text, err := send(system)
-	if err != nil && tools.rejected {
+	if err != nil && tools.rejected && !errors.Is(err, errAIRequestCanceled) {
 		requestContext.withoutTools = true
 		requestContext.progress = nil // The provider already rejected the streaming payload.
+		requestContext.streamSnapshot = nil
 		started = time.Now()
 		text, err = send(system + aiRequirementToolFallback)
 	}
 	elapsed := time.Since(started)
 	if err != nil {
+		if errors.Is(err, errAIRequestCanceled) {
+			return map[string]any{"ok": false, "canceled": true, "error": errAIRequestCanceled.Error()}, nil
+		}
 		if compressed > 0 {
 			return nil, fmt.Errorf("已压缩 %d 条历史消息，但本轮请求失败：%w", compressed, err)
 		}
@@ -751,10 +827,11 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 			draftContext.progress("draft", "")
 			draftContext.progress = nil
 		}
+		draftContext.streamSnapshot = nil
 		var draftUsage aiChatUsage
 		draftContext.chatUsage = &draftUsage
 		draftInput := map[string]any{"instruction": instruction, "discussion": aiRecentDiscussion(discussion, 12), "assistantReply": result["reply"], "currentDrafts": drafts}
-		if project, ok := context["project"]; ok {
+		if project, ok := contextMap["project"]; ok {
 			draftInput["project"] = project
 		}
 		payload, _ := json.Marshal(draftInput)
@@ -765,6 +842,8 @@ func (b *Backend) generateAIRequirements(args []any) (any, error) {
 				calls, _ := result["toolCalls"].([]map[string]any)
 				result["toolCalls"] = append(calls, map[string]any{"name": aiRequirementToolName, "operations": operations})
 			}
+		} else if errors.Is(e, errAIRequestCanceled) {
+			return map[string]any{"ok": false, "canceled": true, "error": errAIRequestCanceled.Error()}, nil
 		}
 	}
 	if chat {
@@ -884,7 +963,23 @@ func (b *Backend) InvokeAI(channel string, args []any) (any, bool, error) {
 	case "ai:requirements:progress":
 		value, _ := b.aiRequirementProgress.Load(aiString(aiArg(args, 0)))
 		progress, _ := value.(chatProgress)
-		return desktopOK(map[string]any{"phase": progress.Phase, "text": progress.Text}), true, nil
+		return desktopOK(map[string]any{
+			"phase":     progress.Phase,
+			"text":      progress.Text,
+			"reasoning": progress.Reasoning,
+			"reply":     progress.Reply,
+			"startedAt": progress.StartedAt,
+		}), true, nil
+	case "ai:requirements:cancel":
+		requestID := aiString(aiArg(args, 0))
+		canceled := false
+		if value, ok := b.aiRequirementCancels.Load(requestID); ok {
+			if cancel, ok := value.(context.CancelFunc); ok {
+				cancel()
+				canceled = true
+			}
+		}
+		return desktopOK(map[string]any{"canceled": canceled}), true, nil
 	case "ai:requirements:context":
 		result, err := b.prepareRequirementContext(args)
 		return result, true, err

@@ -32,7 +32,7 @@ export type ChatDraft = {
   proposals?: ChatCandidate[];
 };
 export type ChatUsage = {
-  contextTokens: number; inputTokens: number; outputTokens: number; tps: number; estimated: boolean;
+  contextTokens: number; inputTokens: number; outputTokens: number; tps: number; tpm?: number; elapsedMs?: number; estimated: boolean;
   compressedMessages?: number; estimatedTotals?: boolean; partialTotals?: boolean; model?: ChatModelInfo;
 };
 export type ChatTurnUsage = ChatUsage & { capacity: number };

@@ -394,6 +394,70 @@
     }
   }
 
+  async function checkChatMode() {
+    const toggle = document.querySelector('.mode-switch-btn');
+    if (!toggle) throw Error('chat mode toggle button missing');
+    await click(toggle);
+    await waitFor(() => !!document.querySelector('.chat-mode-grid'));
+    const stages = [...document.querySelectorAll('.chat-flow-stage-toggle strong')].map(el => el.textContent.trim());
+    const has3Panes = !!document.querySelector('.side') && !!document.querySelector('.chat-pane') && !!document.querySelector('.chat-flow-panel');
+    const hasStages = stages.join('|') === '需求池|排期表|待验证|归档';
+    const hasHarness = !!document.querySelector('.harness-composer') && !!document.querySelector('.harness-pill') && !!document.querySelector('.harness-metrics');
+    const origReq = window.reqflow.aiRequirements;
+    const origProg = window.reqflow.getAIRequirementProgress;
+    const origCancel = window.reqflow.cancelAIRequirements;
+    let cancelCalled = false;
+    let calls = 0;
+    let releaseFirst;
+    window.reqflow.aiRequirements = async () => {
+      calls++;
+      if (calls === 1) {
+        await new Promise(resolve => { releaseFirst = resolve; });
+        return { ok: false, canceled: true, error: 'AI 请求已中断' };
+      }
+      return {
+        ok: true,
+        reply: '已结合项目整理以下建议：\n\n- [ ] 校验清单条目示例',
+        reasoning: '先核对项目现状与目标流程',
+        items: [{ title: '三屏聊天测试需求', body: '在聊天中讨论后实时点击加入右侧需求池。', type: 'feature', priority: 'P1', criteria: ['右侧需求池即时出现'] }],
+        model: { provider: 'UI Test', model: 'chat-mode-model' },
+        usage: { capacity: 256000, contextTokens: 1200, inputTokens: 900, outputTokens: 300, tps: 30, tpm: 72000, elapsedMs: 1000, estimated: false },
+      };
+    };
+    window.reqflow.getAIRequirementProgress = async () => calls >= 1
+      ? { phase: 'reasoning', text: '正在思考…', reasoning: '实时思考流文本' } : {};
+    window.reqflow.cancelAIRequirements = async () => { cancelCalled = true; releaseFirst?.(); return { ok: true, canceled: true }; };
+    try {
+      const textarea = document.querySelector('.harness-input');
+      const setVal = async text => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, text);
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 40));
+      };
+      await waitFor(() => [...document.querySelectorAll('.harness-pill')].some(el => el.textContent.includes('类')));
+      await setVal('先聊聊第一轮想法');
+      await click(document.querySelector('.harness-composer button[type="submit"]'));
+      await waitFor(() => calls === 1 && !!document.querySelector('.chat-reasoning.live') && document.querySelector('.chat-reasoning.live').textContent.includes('实时思考流文本'));
+      await setVal('打断一下，直接整理成需求');
+      await click(document.querySelector('.harness-composer button[type="submit"]'));
+      await waitFor(() => !!document.querySelector('.chat-req-checklist') && document.querySelector('.chat-feed').textContent.includes('三屏聊天测试需求'));
+      const metricsText = document.querySelector('.harness-metrics').textContent;
+      const hasTokenAndTpm = metricsText.includes('入') && metricsText.includes('出') && metricsText.includes('TPM');
+      const targetCard = [...document.querySelectorAll('.chat-req-item')].find(el => el.textContent.includes('三屏聊天测试需求'));
+      const addBtn = targetCard?.querySelector('.chat-req-item-cta button');
+      await click(addBtn);
+      await waitFor(() => document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('三屏聊天测试需求'));
+      const hasAddedBadge = targetCard.textContent.includes('已入池');
+      checks.chatMode = { ok: has3Panes && hasStages && hasHarness && cancelCalled && calls === 2 && hasTokenAndTpm && hasAddedBadge, stages, cancelCalled, calls, metricsText, hasAddedBadge };
+    } finally {
+      window.reqflow.aiRequirements = origReq;
+      window.reqflow.getAIRequirementProgress = origProg;
+      window.reqflow.cancelAIRequirements = origCancel;
+    }
+    await click(document.querySelector('.mode-switch-btn'));
+    await waitFor(() => !document.querySelector('.chat-mode-grid'));
+  }
+
   if (__REQFLOW_AI_ONLY__) {
     if (completionProject) {
       const project = Array.from(document.querySelectorAll('.side-project')).find(row => row.dataset.projectId === completionProject.id);
@@ -401,6 +465,7 @@
     }
     await click(Array.from(document.querySelectorAll('.navtab')).find(node => node.textContent.startsWith('需求池')));
     await checkAIWorkspace();
+    await checkChatMode();
     return { ok: Object.values(checks).every(check => check.ok), checks, title: document.title };
   }
 

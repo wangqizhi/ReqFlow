@@ -28,6 +28,7 @@ type Backend struct {
 	aiSessions                                             map[string]string
 	aiRequirementContexts                                  map[string]preparedRequirementContext
 	aiRequirementProgress                                  sync.Map
+	aiRequirementCancels                                   sync.Map
 	gitProgress                                            map[string]*gitProgress
 	desktopLogMu                                           sync.Mutex
 	desktopLogPending                                      []any

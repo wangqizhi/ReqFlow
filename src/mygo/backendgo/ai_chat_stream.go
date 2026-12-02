@@ -13,7 +13,13 @@ import (
 
 var chatProgressID = regexp.MustCompile(`^[a-f0-9-]{36}$`)
 
-type chatProgress struct{ Phase, Text string }
+type chatProgress struct {
+	Phase     string
+	Text      string
+	Reasoning string
+	Reply     string
+	StartedAt int64
+}
 
 type chatStreamBlock struct {
 	value map[string]any
@@ -23,7 +29,12 @@ type chatStreamBlock struct {
 // Normalize both providers' events to their non-streaming response shape so
 // tool parsing, model detection and token accounting share the same path.
 func readAIChatStream(body io.Reader, anthropic bool, progress func(string, string)) (map[string]any, error) {
+	return readAIChatStreamWithSnapshot(body, anthropic, progress, nil)
+}
+
+func readAIChatStreamWithSnapshot(body io.Reader, anthropic bool, progress func(string, string), snapshot func(reasoning, reply string)) (map[string]any, error) {
 	const limit = 8 * 1024 * 1024
+	const snapshotLimit = 120000
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 4096), limit+1)
 	var size int
@@ -33,6 +44,20 @@ func readAIChatStream(body io.Reader, anthropic bool, progress func(string, stri
 	usage, result := map[string]any{}, map[string]any{}
 	finished := false
 	phase := "response"
+	emitSnapshot := func() {
+		if snapshot == nil {
+			return
+		}
+		rText := reasoning.String()
+		if len(rText) > snapshotLimit {
+			rText = rText[len(rText)-snapshotLimit:]
+		}
+		aText := answer.String()
+		if len(aText) > snapshotLimit {
+			aText = aText[len(aText)-snapshotLimit:]
+		}
+		snapshot(rText, aText)
+	}
 	show := func(next, text string) {
 		if progress == nil || (phase == next && text == "") {
 			return
@@ -82,12 +107,19 @@ func readAIChatStream(body io.Reader, anthropic bool, progress func(string, stri
 					delta := aiMap(data["delta"])
 					switch delta["type"] {
 					case "text_delta":
-						block.text.WriteString(aiString(delta["text"]))
+						text := aiString(delta["text"])
+						block.text.WriteString(text)
+						if text != "" {
+							answer.WriteString(text)
+							emitSnapshot()
+						}
 						show("reply", "")
 					case "thinking_delta":
 						text := aiString(delta["thinking"])
 						block.text.WriteString(text)
 						if text != "" {
+							reasoning.WriteString(text)
+							emitSnapshot()
 							show("reasoning", text)
 						}
 					case "input_json_delta":
@@ -112,10 +144,12 @@ func readAIChatStream(body io.Reader, anthropic bool, progress func(string, stri
 			}
 			if thought != "" {
 				reasoning.WriteString(thought)
+				emitSnapshot()
 				show("reasoning", thought)
 			}
 			if text := aiString(delta["content"]); text != "" {
 				answer.WriteString(text)
+				emitSnapshot()
 				show("reply", "")
 			}
 			for _, raw := range aiArray(delta["tool_calls"]) {

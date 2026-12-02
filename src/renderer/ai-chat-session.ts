@@ -46,6 +46,9 @@ export function useAIChatSession(project: string) {
 
   useEffect(() => {
     let active = true;
+    setReady(false);
+    setWarning('');
+    replace(emptyDraft());
     void (async () => {
       try {
         await writes.get(project)?.catch(() => {});
@@ -58,6 +61,8 @@ export function useAIChatSession(project: string) {
             throw Error('保存的草稿格式无效');
           }
           replace(value);
+        } else {
+          replace(emptyDraft());
         }
         setSources(result.sources || {});
       } catch (error) {
