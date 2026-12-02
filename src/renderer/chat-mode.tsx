@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { defaultChatContextTokens, type AIDraft, type AISettings } from '../core/ai';
 import {
   chatModelLabel, chatSources,
@@ -14,7 +14,7 @@ import { useAIChatSession } from './ai-chat-session';
 import { ChatFlowPanel } from './chat-flow-panel';
 import { isSSH } from './ssh-directory';
 import {
-  Check, CheckSquare, ChevronDown, Cpu, FileText, Folder, History, ImageIcon,
+  Check, CheckSquare, ChevronDown, ChevronRight, Cpu, FileText, Folder, History, ImageIcon,
   Layers, Plus, RefreshCw, Send, Settings, ShieldAlert, Square, Terminal, Trash, Wand, X
 } from './icons';
 import { renderMarkdown } from './markdown';
@@ -81,9 +81,52 @@ function detectSlashCommand(value: string, caret: number): string | null {
   return before.slice(1).toLowerCase();
 }
 
-const SLASH_COMMANDS = [
-  { name: '/new', title: '新建会话', description: '清空当前草稿并开启新对话，旧会话仍保留在历史中' },
-] as const;
+type SlashCommandId = 'new' | 'history';
+const SLASH_COMMANDS: readonly { id: SlashCommandId; name: string; keywords: readonly string[]; title: string; description: string }[] = [
+  { id: 'history', name: '/history', keywords: ['history', 'ls', '历史'], title: '历史会话', description: '查看并切换该项目的历史对话记录' },
+  { id: 'new', name: '/new', keywords: ['new', 'clear', '新建'], title: '新建会话', description: '清空当前草稿并开启新对话，旧会话仍保留在历史中' },
+];
+
+// REQ-371：思考模式默认显示一行，提供展开/收起按钮
+function previewReasoningLine(text: string, live: boolean) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n').map(line => line.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  return live ? lines[lines.length - 1] : lines[0];
+}
+
+function ChatReasoningBlock({ text, live = false }: { text: string; live?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (live && expanded && bodyRef.current) {
+      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+    }
+  }, [live, expanded, text]);
+
+  const preview = previewReasoningLine(text, live);
+  return (
+    <div className={`chat-reasoning${live ? ' live' : ''}${expanded ? ' expanded' : ' collapsed'}`}>
+      <div className="chat-reasoning-row">
+        <span className="chat-reasoning-tag">{live ? '思考中' : '思考过程'}</span>
+        {!expanded && <span className="chat-reasoning-preview" title={preview}>{preview}</span>}
+        {expanded && <span className="muted chat-reasoning-count">· {text.length} 字</span>}
+        <button
+          type="button"
+          className="btn sm plain chat-reasoning-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(v => !v)}
+        >
+          <ChevronDown size={12} className={expanded ? 'open' : ''} />
+          {expanded ? '收起' : '展开'}
+        </button>
+      </div>
+      {expanded && (
+        <div className="chat-reasoning-body" ref={bodyRef}>{text}</div>
+      )}
+    </div>
+  );
+}
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const TOOL_ACTIONS: Record<string, string> = {
@@ -103,6 +146,7 @@ const REQ_NUMBER_RE = /\bREQ-\d+\b/gi;
 const CONTEXT_REFRESH_MS = 25 * 60 * 1000;
 const PROFILE_STORAGE_KEY = 'reqflow-chat-mode-profile';
 const SPLIT_WIDTH_KEY = 'reqflow-chat-mode-flow-width';
+const FLOW_COLLAPSED_KEY = 'reqflow-chat-mode-flow-collapsed';
 
 const PROGRESS_LABELS: Record<string, string> = {
   context: '正在准备项目上下文…',
@@ -190,12 +234,12 @@ function formatCompactNumber(value: number): string {
   return Math.round(value).toLocaleString();
 }
 
-function profileLabel(profile: AISettings): { title: string; detail: string } {
+function profileLabel(profile: AISettings): { title: string; short: string; detail: string } {
   if (profile.kind === 'cli') {
     const provider = CLI_DISPLAY_NAMES[profile.cli || ''] || profile.cli || 'CLI';
     const model = profile.model || '默认模型';
     const effort = profile.reasoningEffort && profile.reasoningEffort !== 'none' ? ` · ${profile.reasoningEffort}` : '';
-    return { title: `${provider} / ${model}${effort}`, detail: '本地 CLI' };
+    return { title: `${provider} / ${model}${effort}`, short: profile.model || provider, detail: '本地 CLI' };
   }
   let host = '';
   try {
@@ -204,7 +248,7 @@ function profileLabel(profile: AISettings): { title: string; detail: string } {
   const provider = profile.provider || host || 'API';
   const model = profile.model || '未填模型';
   const effort = profile.reasoningEffort && profile.reasoningEffort !== 'none' ? ` · ${profile.reasoningEffort}` : '';
-  return { title: `${provider} / ${model}${effort}`, detail: host || (profile.format === 'anthropic' ? 'Anthropic' : 'OpenAI') };
+  return { title: `${provider} / ${model}${effort}`, short: profile.model || provider, detail: host || (profile.format === 'anthropic' ? 'Anthropic' : 'OpenAI') };
 }
 
 function normalizeProfiles(settings: AISettings | null): { list: AISettings[]; activeId: string } {
@@ -235,6 +279,12 @@ export interface ChatModeProps {
   onVerifyFail(item: Item): void;
   onReopenArchived(item: Item): void;
   onCopyPrompt(items: Item[]): void;
+  onOpenAssign(items: Item[]): void;
+  publishScript?: string;
+  publishing?: boolean;
+  publishStopping?: boolean;
+  onPublish(): void;
+  terminalSlot?: ReactNode;
   notify(text: string, kind?: 'ok' | 'err'): void;
 }
 
@@ -328,12 +378,7 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
                 <strong>{msg.role === 'user' ? '你' : <><Wand size={14} />需求助手</>}</strong>
                 {msg.time && <time dateTime={msg.time}>{new Date(msg.time).toLocaleString('zh-CN')}</time>}
               </div>
-              {msg.reasoning && (
-                <details className="chat-reasoning">
-                  <summary><ChevronDown size={13} />思考过程（{msg.reasoning.length} 字）</summary>
-                  <div className="chat-reasoning-body">{msg.reasoning}</div>
-                </details>
-              )}
+              {msg.reasoning && <ChatReasoningBlock text={msg.reasoning} />}
               {msg.content && (
                 msg.role === 'user'
                   ? <div className="chat-plain">{msg.content}</div>
@@ -350,7 +395,8 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
 function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
   onOpenSettings, onOpenDetail, onOpenEditModal, onNewItem, onScheduleItems, onSubmitVerify,
-  onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, notify
+  onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
+  publishScript, publishing, publishStopping, onPublish, terminalSlot, notify
 }: ChatModeProps) {
   const { draft, sources, setSources, ready, warning, edit, persist, flush } = useAIChatSession(project.id);
   const { input, images, messages, drafts, outgoing } = draft;
@@ -359,11 +405,10 @@ function ChatModeSession({
   const [selectedProfileId, setSelectedProfileId] = useState<string>(() => {
     try { return localStorage.getItem(PROFILE_STORAGE_KEY) || ''; } catch { return ''; }
   });
-  const [openPopover, setOpenPopover] = useState<'model' | 'sources' | 'tokens' | null>(null);
+  const [openPopover, setOpenPopover] = useState<'model' | 'tokens' | null>(null);
   const [showHistory, setShowHistory] = useState(false);
-  const [discardConfirm, setDiscardConfirm] = useState(false);
 
-  // REQ-367：@ 项目文件搜索与 /new 斜杠命令补全
+  // REQ-367/374：@ 项目文件搜索与 / 斜杠命令补全（/history /new）
   const [atMention, setAtMention] = useState<{ query: string; start: number; caret: number } | null>(null);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [suggestDismissed, setSuggestDismissed] = useState(false);
@@ -397,11 +442,13 @@ function ChatModeSession({
       return Number.isFinite(saved) && saved >= 290 && saved <= 640 ? saved : 390;
     } catch { return 390; }
   });
+  const [flowCollapsed, setFlowCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem(FLOW_COLLAPSED_KEY) === 'true'; } catch { return false; }
+  });
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
-  const liveReasoningRef = useRef<HTMLDivElement>(null);
   const popoverPanelRef = useRef<HTMLDivElement>(null);
   const suggestMenuRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
@@ -500,7 +547,12 @@ function ChatModeSession({
   const atOpen = !!atMention && !suggestDismissed;
   const slashMatches = useMemo(() => {
     if (slashQuery === null || suggestDismissed) return [];
-    return SLASH_COMMANDS.filter(cmd => cmd.name.slice(1).startsWith(slashQuery));
+    if (!slashQuery) return SLASH_COMMANDS;
+    return SLASH_COMMANDS.filter(cmd =>
+      cmd.name.slice(1).startsWith(slashQuery) ||
+      cmd.keywords.some(kw => kw.includes(slashQuery)) ||
+      cmd.title.includes(slashQuery)
+    );
   }, [slashQuery, suggestDismissed]);
   const slashOpen = slashQuery !== null && !suggestDismissed && slashMatches.length > 0;
   const suggestOpen = atOpen || slashOpen;
@@ -595,7 +647,6 @@ function ChatModeSession({
     }
     try {
       await persist(null);
-      setDiscardConfirm(false);
       setShowHistory(false);
       setAtMention(null);
       setSlashQuery(null);
@@ -603,11 +654,24 @@ function ChatModeSession({
       setMdChecked({});
       setMdReceipts({});
       setTurnMetrics([]);
-      if (direct) notify('已开启新会话，旧会话可在「历史」中查看');
+      if (direct) notify('已开启新会话，旧会话可通过 /history 查看');
       requestAnimationFrame(() => composerRef.current?.focus());
     } catch (e) {
       setError((e as Error).message);
     }
+  }
+
+  function runSlashCommand(id: SlashCommandId) {
+    setOpenPopover(null);
+    setAtMention(null);
+    setSlashQuery(null);
+    setSuggestDismissed(true);
+    if (id === 'history') {
+      edit({ input: '' });
+      setShowHistory(true);
+      return;
+    }
+    void startNewSession(true);
   }
 
   // 准备上下文预览（与 ai 讨论需求完全同源）
@@ -669,12 +733,6 @@ function ChatModeSession({
       historyRef.current.scrollTop = historyRef.current.scrollHeight;
     }
   }, [messages.length, sending, progress.reasoning, progress.reply]);
-
-  useLayoutEffect(() => {
-    if (liveReasoningRef.current) {
-      liveReasoningRef.current.scrollTop = liveReasoningRef.current.scrollHeight;
-    }
-  }, [progress.reasoning]);
 
   // 输入框自适应高度
   useLayoutEffect(() => {
@@ -1086,9 +1144,16 @@ function ChatModeSession({
 
   function handleSubmit() {
     if (readingImages || !ready) return;
-    if (input.trim().toLowerCase() === '/new' && !images.length) {
-      void startNewSession(true);
-      return;
+    const trimmedCmd = input.trim().toLowerCase();
+    if (!images.length) {
+      if (trimmedCmd === '/new') {
+        runSlashCommand('new');
+        return;
+      }
+      if (trimmedCmd === '/history') {
+        runSlashCommand('history');
+        return;
+      }
     }
     if (sending) {
       if (!hasMessage) return;
@@ -1281,18 +1346,25 @@ function ChatModeSession({
     window.addEventListener('pointerup', onUp);
   }
 
-  // 持久化拖拽后的宽度
+  // 持久化拖拽后的宽度与折叠状态
   useEffect(() => {
     try { localStorage.setItem(SPLIT_WIDTH_KEY, String(flowWidth)); } catch { /* ignore */ }
   }, [flowWidth]);
+  useEffect(() => {
+    try { localStorage.setItem(FLOW_COLLAPSED_KEY, String(flowCollapsed)); } catch { /* ignore */ }
+  }, [flowCollapsed]);
 
   const unsubmittedCandidates = allCandidates.filter(item => !receiptOf(item.id));
   const enabledSourceCount = context
     ? chatSources.filter(([key]) => (key === 'images' ? attached.length : context.counts[key] || 0) > 0).length
     : 0;
+  const activeProfileInfo = effectiveProfile ? profileLabel(effectiveProfile) : null;
 
   return (
-    <div className="chat-mode-grid" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${flowWidth}px` }}>
+    <div
+      className={`chat-mode-grid${flowCollapsed ? ' flow-collapsed' : ''}`}
+      style={{ gridTemplateColumns: flowCollapsed ? 'minmax(0, 1fr) 6px' : `minmax(0, 1fr) 6px ${flowWidth}px` }}
+    >
       <section className="chat-pane" aria-label="AI 需求聊天区">
         {showHistory ? (
           <ChatHistoryDrawer projectId={project.id} onClose={() => setShowHistory(false)} />
@@ -1359,16 +1431,7 @@ function ChatModeSession({
                       </div>
                     </div>
 
-                    {message.reasoning && (
-                      <details className="chat-reasoning" open={msgIdx === conversation.length - 1}>
-                        <summary>
-                          <ChevronDown size={13} />
-                          <span>思考过程</span>
-                          <span className="muted">· {message.reasoning.length} 字</span>
-                        </summary>
-                        <div className="chat-reasoning-body">{message.reasoning}</div>
-                      </details>
-                    )}
+                    {message.reasoning && <ChatReasoningBlock text={message.reasoning} />}
 
                     {!!message.toolCalls?.length && (
                       <div className="chat-tool-chips">
@@ -1694,12 +1757,7 @@ function ChatModeSession({
                     <span className="muted chat-elapsed">{elapsedSec.toFixed(1)}s</span>
                   </div>
                   {(progress.reasoning || (progress.phase === 'reasoning' && progress.text)) && (
-                    <div className="chat-reasoning live">
-                      <div className="chat-reasoning-label">思考过程（实时）</div>
-                      <div className="chat-reasoning-body" ref={liveReasoningRef}>
-                        {progress.reasoning || progress.text}
-                      </div>
-                    </div>
+                    <ChatReasoningBlock text={progress.reasoning || progress.text || ''} live />
                   )}
                   {progress.reply && (
                     <div
@@ -1725,29 +1783,13 @@ function ChatModeSession({
               </div>
             )}
 
-            {/* Harness 风格底部输入框（与消息区渐变衔接，并融入历史/新建会话及 @ /new 快捷输入） */}
+            {/* Harness 风格底部输入框（REQ-363 渐变衔接；REQ-373 紧凑单行与上拉浮层；REQ-374 / 命令激活历史与新建会话） */}
             <div className="harness-composer-wrap">
-              {discardConfirm && (
-                <div className="chat-discard-bar" role="group" aria-label="确认新建会话">
-                  <span>开启新会话将清空当前草稿（历史对话与已入池需求仍会保留）。</span>
-                  <div className="chat-discard-actions">
-                    <button type="button" className="btn sm" onClick={() => setDiscardConfirm(false)}>取消</button>
-                    <button
-                      type="button"
-                      className="btn sm danger"
-                      onClick={() => void startNewSession(false)}
-                    >
-                      确认新建
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {slashOpen && (
                 <div ref={suggestMenuRef} className="harness-popover harness-popover-left harness-suggest-menu" role="listbox" aria-label="斜杠命令">
                   <div className="harness-popover-head">
                     <strong>快捷命令</strong>
-                    <span className="muted">Enter 执行 · Esc 关闭</span>
+                    <span className="muted">↑↓ 选择 · Enter 执行 · Esc 关闭</span>
                   </div>
                   <div className="harness-suggest-list">
                     {slashMatches.map((cmd, idx) => (
@@ -1757,7 +1799,7 @@ function ChatModeSession({
                         role="option"
                         aria-selected={idx === suggestIndex}
                         className={`harness-suggest-item${idx === suggestIndex ? ' active' : ''}`}
-                        onMouseDown={e => { e.preventDefault(); void startNewSession(true); }}
+                        onMouseDown={e => { e.preventDefault(); runSlashCommand(cmd.id); }}
                         onMouseEnter={() => setSuggestIndex(idx)}
                       >
                         <code>{cmd.name}</code>
@@ -1812,14 +1854,14 @@ function ChatModeSession({
               )}
 
               {openPopover === 'model' && (
-                <div ref={popoverPanelRef} className="harness-popover harness-popover-left" role="menu" aria-label="选择模型配置">
+                <div ref={popoverPanelRef} className="harness-popover harness-popover-left harness-model-popover" role="dialog" aria-label="模型与上下文来源">
                   <div className="harness-popover-head">
-                    <strong>选择 AI 模型</strong>
+                    <strong>AI 模型</strong>
                     <button type="button" className="btn sm plain" onClick={() => { setOpenPopover(null); onOpenSettings(); }}>
                       <Settings size={13} />管理配置
                     </button>
                   </div>
-                  <div className="harness-model-list">
+                  <div className="harness-model-list" role="menu" aria-label="选择模型配置">
                     {!profiles.length && (
                       <p className="settings-hint">尚未配置 AI 供应商，请前往设置添加。</p>
                     )}
@@ -1844,41 +1886,38 @@ function ChatModeSession({
                       );
                     })}
                   </div>
-                </div>
-              )}
-
-              {openPopover === 'sources' && (
-                <div ref={popoverPanelRef} className="harness-popover harness-popover-left" role="dialog" aria-label="上下文来源设置">
-                  <div className="harness-popover-head">
-                    <strong>本轮上下文来源</strong>
-                    <button
-                      type="button"
-                      className="btn sm plain"
-                      disabled={sending}
-                      onClick={() => { setContext(undefined); setRefreshContext(v => v + 1); }}
-                    >
-                      <RefreshCw size={12} />刷新
-                    </button>
-                  </div>
-                  <div className="harness-sources-list">
-                    {chatSources.map(([key, label]) => (
-                      <div className="ai-chat-source-row" key={key}>
-                        <label className="switch">
-                          <input
-                            type="checkbox"
-                            role="switch"
-                            checked={sources[key] !== false}
-                            disabled={sending}
-                            onChange={e => void changeSource(key, e.target.checked)}
-                          />
-                          <span className="slider" aria-hidden="true" />
-                          {label}
-                        </label>
-                        <span className="muted">
-                          {sources[key] === false ? '已关' : key === 'images' ? attached.length : context ? (context.counts[key] || 0) : '…'}
-                        </span>
-                      </div>
-                    ))}
+                  <div className="harness-popover-section">
+                    <div className="harness-popover-head">
+                      <strong>本轮上下文来源 · {context ? `${enabledSourceCount} 类` : '加载中'}</strong>
+                      <button
+                        type="button"
+                        className="btn sm plain"
+                        disabled={sending}
+                        onClick={() => { setContext(undefined); setRefreshContext(v => v + 1); }}
+                      >
+                        <RefreshCw size={12} />刷新
+                      </button>
+                    </div>
+                    <div className="harness-sources-list">
+                      {chatSources.map(([key, label]) => (
+                        <div className="ai-chat-source-row" key={key}>
+                          <label className="switch">
+                            <input
+                              type="checkbox"
+                              role="switch"
+                              checked={sources[key] !== false}
+                              disabled={sending}
+                              onChange={e => void changeSource(key, e.target.checked)}
+                            />
+                            <span className="slider" aria-hidden="true" />
+                            {label}
+                          </label>
+                          <span className="muted">
+                            {sources[key] === false ? '已关' : key === 'images' ? attached.length : context ? (context.counts[key] || 0) : '…'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}
@@ -1950,7 +1989,7 @@ function ChatModeSession({
                   rows={2}
                   maxLength={20000}
                   value={input}
-                  placeholder={sending ? '输入新内容，按 Enter 立即中断并插话…' : '描述想法、@ 引用文件、/new 新建会话…（Enter 发送，Shift+Enter 换行）'}
+                  placeholder={sending ? '输入新内容，按 Enter 立即中断并插话…' : '描述想法、@ 引用文件、/ 激活命令（/history /new）…（Enter 发送，Shift+Enter 换行）'}
                   onChange={e => {
                     const nextVal = e.target.value;
                     edit({ input: nextVal });
@@ -1974,7 +2013,8 @@ function ChatModeSession({
                       }
                       if (e.key === 'Enter' || e.key === 'Tab') {
                         e.preventDefault();
-                        void startNewSession(true);
+                        const chosen = slashMatches[suggestIndex] || slashMatches[0];
+                        if (chosen) runSlashCommand(chosen.id);
                         return;
                       }
                       if (e.key === 'Escape') {
@@ -2020,28 +2060,18 @@ function ChatModeSession({
                     <button
                       type="button"
                       data-popover-trigger="model"
-                      className={`harness-pill${openPopover === 'model' ? ' on' : ''}`}
+                      className={`harness-pill harness-model-compact${openPopover === 'model' ? ' on' : ''}`}
                       aria-expanded={openPopover === 'model'}
-                      title="切换聊天模型"
+                      title={activeProfileInfo
+                        ? `${activeProfileInfo.title} · 来源 ${context ? `${enabledSourceCount} 类` : '加载中'}（点击切换模型与来源）`
+                        : '点击配置模型与上下文来源'}
                       onClick={() => setOpenPopover(v => v === 'model' ? null : 'model')}
                     >
                       <Cpu size={13} />
                       <span className="harness-pill-label">
-                        {effectiveProfile ? profileLabel(effectiveProfile).title : '未配置模型'}
+                        {activeProfileInfo ? activeProfileInfo.short : '未配置'}
                       </span>
-                      <ChevronDown size={12} />
-                    </button>
-
-                    <button
-                      type="button"
-                      data-popover-trigger="sources"
-                      className={`harness-pill${openPopover === 'sources' ? ' on' : ''}`}
-                      aria-expanded={openPopover === 'sources'}
-                      title="配置本轮上下文来源"
-                      onClick={() => setOpenPopover(v => v === 'sources' ? null : 'sources')}
-                    >
-                      <Layers size={13} />
-                      <span>来源 {context ? `${enabledSourceCount} 类` : '…'}</span>
+                      <ChevronDown size={11} />
                     </button>
 
                     <input
@@ -2065,37 +2095,15 @@ function ChatModeSession({
                       <ImageIcon size={15} />
                     </button>
 
-                    <button
-                      type="button"
-                      className="harness-pill harness-session-btn"
-                      disabled={sending}
-                      title="查看该项目历史对话"
-                      onClick={() => { setOpenPopover(null); setDiscardConfirm(false); setShowHistory(true); }}
-                    >
-                      <History size={13} />
-                      <span>历史</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="harness-pill harness-session-btn"
-                      disabled={sending || (!messages.length && !allCandidates.length && !input)}
-                      title="新建对话（也可在输入框输入 /new）"
-                      onClick={() => { setOpenPopover(null); setDiscardConfirm(v => !v); }}
-                    >
-                      <Plus size={13} />
-                      <span>新建会话</span>
-                    </button>
-
                     {unsubmittedCandidates.length > 0 && (
                       <button
                         type="button"
-                        className="btn sm primary"
+                        className="btn sm primary harness-batch-add"
                         disabled={submittingIds.size > 0}
                         onClick={() => void submitCandidatesToFlow(unsubmittedCandidates)}
                         title="将本轮讨论出的全部未入池需求加入右侧 Flow 需求池"
                       >
-                        <Plus size={12} />全部入池 ({unsubmittedCandidates.length})
+                        <Plus size={12} />入池 ({unsubmittedCandidates.length})
                       </button>
                     )}
                   </div>
@@ -2153,36 +2161,56 @@ function ChatModeSession({
             </div>
           </>
         )}
+        {terminalSlot && <div className="chat-terminal-host">{terminalSlot}</div>}
       </section>
 
       <div
-        className="chat-mode-resizer"
+        className={`chat-mode-resizer${flowCollapsed ? ' is-collapsed' : ''}`}
         role="separator"
         aria-orientation="vertical"
-        aria-label="调整聊天区与右侧流程区宽度"
-        title="拖拽调整宽度，双击恢复默认"
-        onPointerDown={startResize}
-        onDoubleClick={() => setFlowWidth(390)}
-      />
+        aria-label={flowCollapsed ? '展开右侧流程区' : '调整聊天区与右侧流程区宽度'}
+        title={flowCollapsed ? '点击箭头展开右侧 Flow 流程' : '拖拽调整宽度，双击恢复默认'}
+        onPointerDown={flowCollapsed ? undefined : startResize}
+        onDoubleClick={flowCollapsed ? () => setFlowCollapsed(false) : () => setFlowWidth(390)}
+      >
+        <button
+          type="button"
+          className="chat-flow-collapse-btn"
+          aria-label={flowCollapsed ? '展开 Flow 流程' : '收起 Flow 流程'}
+          aria-expanded={!flowCollapsed}
+          title={flowCollapsed ? '展开 Flow 流程' : '收起 Flow 流程'}
+          onPointerDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); setFlowCollapsed(v => !v); }}
+        >
+          <ChevronRight size={13} className={flowCollapsed ? 'flipped' : ''} />
+        </button>
+      </div>
 
-      <ChatFlowPanel
-        project={project}
-        agentSession={agentSession}
-        busy={busy}
-        highlightItemId={highlightItemId}
-        onClearHighlight={() => setHighlightItemId(undefined)}
-        onNewItem={onNewItem}
-        onOpenDetail={onOpenDetail}
-        onOpenEditModal={onOpenEditModal}
-        onScheduleItems={onScheduleItems}
-        onSubmitVerify={onSubmitVerify}
-        onRevertItem={onRevertItem}
-        onVerifyPass={onVerifyPass}
-        onVerifyFail={onVerifyFail}
-        onReopenArchived={onReopenArchived}
-        onCopyPrompt={onCopyPrompt}
-        notify={notify}
-      />
+      {!flowCollapsed && (
+        <ChatFlowPanel
+          project={project}
+          agentSession={agentSession}
+          busy={busy}
+          highlightItemId={highlightItemId}
+          onClearHighlight={() => setHighlightItemId(undefined)}
+          onNewItem={onNewItem}
+          onOpenDetail={onOpenDetail}
+          onOpenEditModal={onOpenEditModal}
+          onScheduleItems={onScheduleItems}
+          onSubmitVerify={onSubmitVerify}
+          onRevertItem={onRevertItem}
+          onVerifyPass={onVerifyPass}
+          onVerifyFail={onVerifyFail}
+          onReopenArchived={onReopenArchived}
+          onCopyPrompt={onCopyPrompt}
+          onOpenAssign={onOpenAssign}
+          publishScript={publishScript}
+          publishing={publishing}
+          publishStopping={publishStopping}
+          onPublish={onPublish}
+          notify={notify}
+        />
+      )}
     </div>
   );
 }

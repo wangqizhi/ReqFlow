@@ -34,7 +34,7 @@ await reqflow('verify', '--project', pid, '--id', id1, '--pass', 'true');`;
 const HELP_TABS = [['start', '快速上手'], ['cli', 'CLI 参考'], ['agent', 'Agent 对接'], ['mod', '插件 / MOD 说明'], ['data', '数据与备份']] as const;
 type HelpTab = typeof HELP_TABS[number][0];
 
-export function HelpOverlay({ onClose, embedded = false }: { onClose: () => void; embedded?: boolean }) {
+export function HelpOverlay({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<HelpTab>('start');
   const [info, setInfo] = useState<{ version: string; dataFile: string; platform?: string } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -55,17 +55,16 @@ export function HelpOverlay({ onClose, embedded = false }: { onClose: () => void
     } catch { /* 剪贴板不可用时忽略 */ }
   }
 
-  const panel = (
-      <div className={embedded ? 'help-panel help-embedded' : 'help-panel'}>
-        {!embedded && (
-          <header className="help-header">
-            <div>
-              <h2>帮助</h2>
-              <p>ReqFlow {info?.version ?? ''} — 图形界面与命令行共用同一份本地数据，可放心混用。</p>
-            </div>
-            <button className="icon-btn" aria-label="关闭帮助" onClick={onClose}><X size={20} /></button>
-          </header>
-        )}
+  return (
+    <div className="overlay" role="dialog" aria-label="帮助与 CLI 参考">
+      <div className="help-panel">
+        <header className="help-header">
+          <div>
+            <h2>帮助</h2>
+            <p>ReqFlow {info?.version ?? ''} — 图形界面与命令行共用同一份本地数据，可放心混用。</p>
+          </div>
+          <button className="icon-btn" aria-label="关闭帮助" onClick={onClose}><X size={20} /></button>
+        </header>
 
         <div className="settings-tabs help-tabs" role="tablist" aria-label="帮助分类">
           {HELP_TABS.map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>)}
@@ -144,11 +143,6 @@ export function HelpOverlay({ onClose, embedded = false }: { onClose: () => void
           </section>}
         </div>
       </div>
-  );
-  if (embedded) return panel;
-  return (
-    <div className="overlay" role="dialog" aria-label="帮助与 CLI 参考">
-      {panel}
     </div>
   );
 }

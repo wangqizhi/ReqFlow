@@ -1,11 +1,100 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { bridge, type TerminalSession, type TerminalPeer } from './api';
 import { agentLogOnly, agentName } from './assignment';
 import { Check, Minus, Maximize2, RefreshCw, X } from './icons';
 import { useTerminalClipboard } from './terminal-clipboard';
+
+// REQ-369：聊天模式下终端配色跟随当前界面主题（经典/奶油/暗色），普通模式保持原有深色终端
+const DEFAULT_TERMINAL_THEME: ITheme = {
+  background: '#1c1917',
+  foreground: '#e7e5e4',
+  cursor: '#a8a29e',
+  selectionBackground: '#57534e',
+};
+
+function chatTerminalTheme(): ITheme {
+  const mode = typeof document !== 'undefined' ? document.documentElement.dataset.theme : '';
+  if (mode === 'dark') {
+    return {
+      background: '#1e1e1f',
+      foreground: '#d4d4d4',
+      cursor: '#d0611f',
+      cursorAccent: '#1e1e1f',
+      selectionBackground: '#3a2a1f',
+      black: '#1e1e1f',
+      red: '#f14c4c',
+      green: '#4ec98a',
+      yellow: '#e0b54a',
+      blue: '#6aa9ff',
+      magenta: '#c586c0',
+      cyan: '#4ec9b0',
+      white: '#cccccc',
+      brightBlack: '#8b8b8b',
+      brightRed: '#f48771',
+      brightGreen: '#73d99f',
+      brightYellow: '#f2cc60',
+      brightBlue: '#8cc0ff',
+      brightMagenta: '#d6a0d1',
+      brightCyan: '#6ee7d4',
+      brightWhite: '#f0f0f0',
+    };
+  }
+  if (mode === 'cream') {
+    return {
+      background: '#f8f1e2',
+      foreground: '#3a2e1f',
+      cursor: '#b4500f',
+      cursorAccent: '#f8f1e2',
+      selectionBackground: '#f3d3a5',
+      black: '#3a2e1f',
+      red: '#b42318',
+      green: '#2e6f40',
+      yellow: '#9a6700',
+      blue: '#1e4ea1',
+      magenta: '#6e3482',
+      cyan: '#0f6b7d',
+      white: '#6b5b45',
+      brightBlack: '#7b6a54',
+      brightRed: '#c92a2a',
+      brightGreen: '#2f855a',
+      brightYellow: '#b7791f',
+      brightBlue: '#2b6cb0',
+      brightMagenta: '#805ad5',
+      brightCyan: '#0b7285',
+      brightWhite: '#3a2e1f',
+    };
+  }
+  return {
+    background: '#faf9f7',
+    foreground: '#1c1917',
+    cursor: '#c2410c',
+    cursorAccent: '#faf9f7',
+    selectionBackground: '#fed7aa',
+    black: '#1c1917',
+    red: '#b91c1c',
+    green: '#15803d',
+    yellow: '#a16207',
+    blue: '#1d4ed8',
+    magenta: '#7e22ce',
+    cyan: '#0e7490',
+    white: '#57534e',
+    brightBlack: '#78716c',
+    brightRed: '#dc2626',
+    brightGreen: '#16a34a',
+    brightYellow: '#ca8a04',
+    brightBlue: '#2563eb',
+    brightMagenta: '#9333ea',
+    brightCyan: '#0891b2',
+    brightWhite: '#1c1917',
+  };
+}
+
+function resolveTerminalTheme(chatThemed?: boolean): ITheme {
+  return chatThemed ? chatTerminalTheme() : DEFAULT_TERMINAL_THEME;
+}
 
 const settingKey = 'reqflow-lab-terminal';
 const settingEvent = 'reqflow-terminal-changed';
@@ -46,7 +135,7 @@ function elapsedTime(start: number, end: number) {
   const seconds = Math.max(0, Math.floor((end - start) / 1000));
   return (seconds >= 3600 ? String(Math.floor(seconds / 3600)).padStart(2, '0') + ':' : '') + String(Math.floor(seconds / 60) % 60).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
 }
-export function PublishTerminal({ runId, project, session, onClose, onDetach, tabs }: { runId: string; project: string; session: PublishSession; tabs?: ReactNode; onClose(): void; onDetach?(): Promise<void> }) {
+export function PublishTerminal({ runId, project, session, onClose, onDetach, tabs, chatThemed = false }: { runId: string; project: string; session: PublishSession; tabs?: ReactNode; chatThemed?: boolean; onClose(): void; onDetach?(): Promise<void> }) {
   const container = useRef<HTMLDivElement>(null);
   const veil = useRef<HTMLDivElement>(null);
   const veilApi = useRef<{ show(): void; hide(): void } | null>(null);
@@ -104,7 +193,7 @@ export function PublishTerminal({ runId, project, session, onClose, onDetach, ta
     const terminal = new Terminal({
       convertEol: true, disableStdin: true, cursorBlink: false, scrollback: 5000, screenReaderMode: true,
       fontFamily: '"Cascadia Code", Consolas, "Microsoft YaHei", monospace', fontSize: 12,
-      theme: { background: '#1c1917', foreground: '#e7e5e4', cursor: '#a8a29e', selectionBackground: '#57534e' },
+      theme: resolveTerminalTheme(chatThemed),
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
@@ -219,6 +308,14 @@ export function PublishTerminal({ runId, project, session, onClose, onDetach, ta
       xterm.current = null;
     };
   }, [runId, project]);
+  useEffect(() => {
+    const applyTheme = () => { if (xterm.current) xterm.current.options.theme = resolveTerminalTheme(chatThemed); };
+    applyTheme();
+    if (!chatThemed) return;
+    const observer = new MutationObserver(applyTheme);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, [chatThemed]);
   return <section className="publish-terminal" aria-label="终端" aria-busy={session.running || loading || detaching} data-run-id={runId}>
     <header><strong>Terminal · {project}</strong>
       {!session.idle && <span className={'terminal-indicator ' + (session.running ? 'running' : session.result?.ok ? 'success' : 'failure')} aria-label={session.running ? '发布运行中' : session.result?.ok ? '发布成功' : '发布失败'}>{session.running ? <RefreshCw size={14} className="terminal-spinner" /> : session.result?.ok ? <Check size={14} /> : <X size={14} />}</span>}
@@ -265,7 +362,7 @@ export const AGENT_INPUT_IDLE_MS = 45000;
 export function agentNeedsInput(done: boolean | undefined, idleMs: number | undefined) {
   return !done && (idleMs || 0) >= AGENT_INPUT_IDLE_MS;
 }
-export function AgentTerminal({ runId, project, agent, onClose, onDetach, onState, tabs }: { runId: string; project: string; agent: string; tabs?: ReactNode; onClose(done: boolean): void; onDetach?(): Promise<void>; onState?(state: { needsInput: boolean; done: boolean }): void }) {
+export function AgentTerminal({ runId, project, agent, onClose, onDetach, onState, tabs, chatThemed = false }: { runId: string; project: string; agent: string; tabs?: ReactNode; chatThemed?: boolean; onClose(done: boolean): void; onDetach?(): Promise<void>; onState?(state: { needsInput: boolean; done: boolean }): void }) {
   // ZCode 使用只读任务日志；DeepSeek Harness 由后端嵌入的聊天客户端提供交互终端
   const logOnly = agentLogOnly(agent);
   const container = useRef<HTMLDivElement>(null);
@@ -292,7 +389,7 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
     let disposed = false, finishedSession = false, offset = 0, timer: ReturnType<typeof setTimeout>;
     let inputQueue = Promise.resolve();
     let reportedNeedsInput: boolean | undefined, reportedDone: boolean | undefined;
-    const terminal = new Terminal({ disableStdin: logOnly, cursorBlink: !logOnly, scrollback: 20000, fontSize: 13, screenReaderMode: false, fontFamily: 'Consolas, "Microsoft YaHei", monospace', theme: { background: '#1c1917', foreground: '#e7e5e4' } });
+    const terminal = new Terminal({ disableStdin: logOnly, cursorBlink: !logOnly, scrollback: 20000, fontSize: 13, screenReaderMode: false, fontFamily: 'Consolas, "Microsoft YaHei", monospace', theme: resolveTerminalTheme(chatThemed) });
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!);
     xterm.current = terminal;
     const selectionSub = bind(terminal);
@@ -365,6 +462,14 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
     terminal.focus(); void poll();
     return () => { disposed = true; clearTimeout(timer); observer.disconnect(); scrollbar.removeEventListener('scroll', scrollHistory); scrollSub.dispose(); writeSub.dispose(); input.dispose(); selectionSub.dispose(); terminal.dispose(); xterm.current = null; };
   }, [runId]);
+  useEffect(() => {
+    const applyTheme = () => { if (xterm.current) xterm.current.options.theme = resolveTerminalTheme(chatThemed); };
+    applyTheme();
+    if (!chatThemed) return;
+    const observer = new MutationObserver(applyTheme);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, [chatThemed]);
   return <section className="publish-terminal" aria-label={agent + (logOnly ? ' 任务日志' : ' 交互终端')} data-run-id={runId}><header><strong>Terminal · {project} · {agent}</strong><span className={'terminal-status' + (waiting && !done ? ' waiting' : '')} role="status">{copyMessage || error || (done ? '会话已结束' : logOnly ? '任务执行日志 · 不支持输入 · 结果以待验证回写为准' : waiting ? '可能等待输入，请在终端处理交互' : '可在终端输入，与 ' + agent + ' 沟通')}</span><button className="btn sm" disabled={done || stopping} onClick={async () => { setStopping(true); try { const r = await bridge.stopAgent?.(runId); if (!r?.ok) throw Error(r?.error || '停止失败'); } catch (e: any) { setError(e.message); } finally { setStopping(false); } }}>停止</button>{onDetach && <button className="icon-btn" aria-label={'在独立窗口打开 ' + agent + ' 终端'} title="最大化：在独立窗口打开终端" disabled={detaching} onClick={() => void detach()}><Maximize2 size={16} /></button>}<button className="icon-btn" aria-label={done ? '关闭 ' + agent + ' 终端' : '收起 ' + agent + ' 终端'} title={done ? '关闭终端' : '收起后继续运行'} onClick={() => onClose(done)}><Minus size={16} /></button></header>{tabs}<div className="publish-terminal-body" onContextMenuCapture={onContextMenu} onMouseDownCapture={onMouseDown} onMouseUp={onMouseUp}><div className="publish-terminal-content agent-terminal-content" ref={container} /><pre className="agent-history-view" ref={historyView} hidden /><div className="agent-history-scroll" ref={historyScroll} role="region" aria-label="Agent 执行历史滚动条" tabIndex={0}><div ref={historySize} /></div></div></section>;
 }
 

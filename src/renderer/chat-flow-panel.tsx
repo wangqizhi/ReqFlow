@@ -4,8 +4,9 @@ import {
   type Item, type Project
 } from '../core/domain';
 import { localDate } from '../core/dates';
-import { itemExecuting, type AgentSession } from './agent-session';
-import { Check, ChevronDown, Copy, Pencil, Play, Plus, RefreshCw, Search, X } from './icons';
+import { itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
+import { agentName } from './assignment';
+import { Check, ChevronDown, Copy, Pencil, Play, Plus, RefreshCw, Rocket, Search, Terminal, X } from './icons';
 
 const TYPE_LABELS: Record<string, string> = {
   feature: '新需求',
@@ -38,6 +39,11 @@ export interface ChatFlowPanelProps {
   onVerifyFail(item: Item): void;
   onReopenArchived(item: Item): void;
   onCopyPrompt(items: Item[]): void;
+  onOpenAssign(items: Item[]): void;
+  publishScript?: string;
+  publishing?: boolean;
+  publishStopping?: boolean;
+  onPublish(): void;
   notify(text: string, kind?: 'ok' | 'err'): void;
 }
 
@@ -50,7 +56,7 @@ export function ChatFlowPanel({
   project, agentSession, busy, highlightItemId, onClearHighlight,
   onNewItem, onOpenDetail, onOpenEditModal, onScheduleItems,
   onSubmitVerify, onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived,
-  onCopyPrompt, notify
+  onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<StageKey, boolean>>({
@@ -288,13 +294,40 @@ export function ChatFlowPanel({
                   </div>
                 )}
                 {key === 'schedule' && list.length > 0 && (
+                  <div className="chat-flow-stage-tools">
+                    <button
+                      type="button"
+                      className="btn sm plain chat-flow-stage-btn"
+                      disabled={busy || !list.some(item => !itemExecuting(item, agentSession))}
+                      title="弹出浮层选择 Agent 指派排期表中的需求"
+                      onClick={() => onOpenAssign(list.filter(item => !itemExecuting(item, agentSession)))}
+                    >
+                      <Terminal size={12} />指派
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm plain chat-flow-stage-btn"
+                      title="复制排期表 Prompt"
+                      onClick={() => onCopyPrompt(list.filter(item => !itemExecuting(item, agentSession)))}
+                    >
+                      <Copy size={12} />Prompt
+                    </button>
+                  </div>
+                )}
+                {key === 'verify' && (
                   <button
                     type="button"
-                    className="btn sm plain chat-flow-stage-btn"
-                    title="复制排期表 Prompt"
-                    onClick={() => onCopyPrompt(list.filter(item => !itemExecuting(item, agentSession)))}
+                    className="btn sm chat-flow-stage-btn chat-flow-publish-btn"
+                    disabled={!!publishing && !!publishStopping}
+                    title={publishing
+                      ? '中断本次发布及发布脚本的子进程'
+                      : publishScript && project.dir
+                        ? (list.length > 0 ? `有 ${list.length} 条需求待验证，点击发布时先确认` : `运行发布脚本：${publishScript}`)
+                        : '配置或运行项目发布脚本'}
+                    onClick={onPublish}
                   >
-                    <Copy size={12} />Prompt
+                    <Rocket size={12} />
+                    {publishing ? (publishStopping ? '中断中…' : '中断发布') : '发布'}
                   </button>
                 )}
               </header>
@@ -307,7 +340,13 @@ export function ChatFlowPanel({
                     <>
                       {shown.map(item => {
                         const isExec = itemExecuting(item, agentSession);
-                        const activeExec = !!activeAIExecution(item);
+                        const activeExec = activeAIExecution(item);
+                        const sessionOwned = !activeExec && !!agentSession && sessionOwnsItem(item, agentSession);
+                        const execAgentLabel = activeExec
+                          ? `${agentName(activeExec.client)} 独占执行中`
+                          : sessionOwned && agentSession
+                            ? `${agentName(agentSession.agent)} 终端执行中${agentSession.needsInput ? ' · 等待输入' : ''}`
+                            : '终端执行中';
                         const failures = unresolvedFailures(item);
                         const highlighted = highlightItemId === item.id;
                         const isSelected = key === 'pool' && selectedPoolIds.includes(item.id);
@@ -390,9 +429,9 @@ export function ChatFlowPanel({
                                 </>
                               )}
                               {key === 'schedule' && isExec && (
-                                <span className="chat-flow-exec-note">
+                                <span className="chat-flow-exec-note" title={execAgentLabel}>
                                   <RefreshCw size={11} className="terminal-loading-spinner" />
-                                  {activeExec ? 'AI 独占执行中' : '终端执行中'}
+                                  {execAgentLabel}
                                 </span>
                               )}
                               {key === 'verify' && (

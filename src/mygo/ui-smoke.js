@@ -434,7 +434,7 @@
         textarea.dispatchEvent(new Event('input', { bubbles: true }));
         await new Promise(resolve => setTimeout(resolve, 40));
       };
-      await waitFor(() => [...document.querySelectorAll('.harness-pill')].some(el => el.textContent.includes('类')));
+      await waitFor(() => document.querySelector('[data-popover-trigger="model"]')?.title.includes('类'));
       await setVal('先聊聊第一轮想法');
       await click(document.querySelector('.harness-composer button[type="submit"]'));
       await waitFor(() => calls === 1 && !!document.querySelector('.chat-reasoning.live') && document.querySelector('.chat-reasoning.live').textContent.includes('实时思考流文本'));
@@ -449,22 +449,37 @@
       await waitFor(() => document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('三屏聊天测试需求'));
       const hasAddedBadge = targetCard.textContent.includes('已入池');
 
-      // REQ-366：顶部工具行已移除，历史与新建会话融入底部输入区工具栏
-      const noTopHeader = !document.querySelector('.chat-pane-head');
-      const bottomToolLabels = [...document.querySelectorAll('.harness-bar-left .harness-session-btn')].map(el => el.textContent.trim());
-      const bottomToolsOk = bottomToolLabels.includes('历史') && bottomToolLabels.includes('新建会话');
+      // REQ-371：思考模式默认显示一行预览，点击「展开」显示完整思考内容，点击「收起」恢复单行
+      const reasoningBlock = [...document.querySelectorAll('.chat-msg.assistant .chat-reasoning')].at(-1);
+      const reasoningStartsCollapsed = !!reasoningBlock && !reasoningBlock.querySelector('.chat-reasoning-body') && !!reasoningBlock.querySelector('.chat-reasoning-preview');
+      await click(reasoningBlock.querySelector('.chat-reasoning-toggle'));
+      await waitFor(() => !!reasoningBlock.querySelector('.chat-reasoning-body'));
+      const reasoningExpandedOk = reasoningBlock.querySelector('.chat-reasoning-body').textContent.includes('先核对项目现状');
+      await click(reasoningBlock.querySelector('.chat-reasoning-toggle'));
+      await waitFor(() => !reasoningBlock.querySelector('.chat-reasoning-body'));
+      const reasoningSingleLineOk = reasoningStartsCollapsed && reasoningExpandedOk;
 
-      // REQ-365：输入区选项浮层点击外部（含输入框）可关闭，点击触发器可切换
+      // REQ-366 / REQ-373 / REQ-374：无顶部工具行、底部无历史/新建按钮、工具栏单行不折行、模型按钮紧凑并上拉展示模型与来源
+      const noTopHeader = !document.querySelector('.chat-pane-head');
+      const barLeftText = document.querySelector('.harness-bar-left').textContent;
+      const noSessionButtonsOk = !barLeftText.includes('历史') && !barLeftText.includes('新建会话');
+      const leftRect = document.querySelector('.harness-bar-left').getBoundingClientRect();
+      const rightRect = document.querySelector('.harness-bar-right').getBoundingClientRect();
       const modelTrigger = document.querySelector('[data-popover-trigger="model"]');
+      const singleRowBarOk = Math.abs(leftRect.top - rightRect.top) < 6 && modelTrigger.getBoundingClientRect().width <= 145;
+
+      // REQ-365 / REQ-373：紧凑模型按钮弹出含模型与来源的浮层，点击外部（含输入框）可关闭，点击触发器可切换
       await click(modelTrigger);
-      await waitFor(() => !!document.querySelector('.harness-popover'));
+      await waitFor(() => !!document.querySelector('.harness-model-popover'));
+      const popoverHasModelAndSources = document.querySelector('.harness-model-popover').textContent.includes('AI 模型') &&
+        document.querySelector('.harness-model-popover').textContent.includes('本轮上下文来源');
       textarea.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
       await waitFor(() => !document.querySelector('.harness-popover'));
       await click(modelTrigger);
       await waitFor(() => !!document.querySelector('.harness-popover'));
       await click(modelTrigger);
       await waitFor(() => !document.querySelector('.harness-popover'));
-      const popoverOutsideCloseOk = true;
+      const popoverOutsideCloseOk = popoverHasModelAndSources;
 
       // REQ-363：消息无外边框，输入框与消息区无硬分隔线（使用渐变过渡）
       const assistantStyle = getComputedStyle(document.querySelector('.chat-msg.assistant'));
@@ -472,6 +487,10 @@
       const seamlessChatOk = assistantStyle.borderTopWidth === '0px' &&
         (assistantStyle.backgroundColor === 'rgba(0, 0, 0, 0)' || assistantStyle.backgroundColor === 'transparent') &&
         composerWrapStyle.borderTopWidth === '0px';
+
+      // REQ-362：侧栏数据看板与上方项目列表之间无硬分隔线（使用渐变过渡），抽屉功能已回退
+      const sideFootStyle = getComputedStyle(document.querySelector('.app.chat-shell > .side .side-foot'));
+      const sidebarGradientOk = sideFootStyle.borderTopWidth === '0px' && !document.querySelector('.chat-drawer-panel');
 
       // REQ-357 / REQ-358 / REQ-364：验证弱化分割线、经典亮色侧栏、三主题中右统一色调及暗色勾选列表无绿底
       const root = document.documentElement;
@@ -492,7 +511,6 @@
           if (theme === 'dark') {
             darkSubmittedBg = getComputedStyle(targetCard).backgroundColor;
             const subRgb = (darkSubmittedBg.match(/\d+/g) || [0, 0, 0]).map(Number);
-            // 暗色下已入池条目不能是偏绿底色（原 --ok-soft 为 rgb(29, 51, 38)）
             darkChecklistNoGreen = darkSubmittedBg !== 'rgb(29, 51, 38)' && !(subRgb[1] > subRgb[0] + 10 && subRgb[1] > subRgb[2] + 5);
           }
           themeChecks[theme] = {
@@ -526,9 +544,50 @@
       await click(document.querySelector('.chat-flow-batch-bar button.primary'));
       await waitFor(() => document.querySelector('.chat-flow-stage.stage-schedule').textContent.includes('三屏聊天测试需求'));
 
-      // REQ-360：验证聊天框增删改需求池、显示状态及已排期需求锁定提示
+      // REQ-372：右侧 Flow「待验证」标题行右侧出现发布按钮且不遮挡标题与数量
+      const verifyHead = document.querySelector('.chat-flow-stage.stage-verify .chat-flow-stage-head');
+      const verifyPublishBtn = verifyHead?.querySelector('.chat-flow-publish-btn');
+      const verifyToggleRect = verifyHead?.querySelector('.chat-flow-stage-toggle')?.getBoundingClientRect();
+      const verifyBtnRect = verifyPublishBtn?.getBoundingClientRect();
+      const verifyPublishBtnOk = !!verifyPublishBtn && verifyPublishBtn.textContent.includes('发布') &&
+        !!verifyToggleRect && !!verifyBtnRect && verifyBtnRect.left >= verifyToggleRect.right - 1;
+
+      // REQ-375：右侧 Flow「排期表」除 Prompt 外增加「指派」按钮，点击弹出浮层选择 Agent
+      const scheduleHead = document.querySelector('.chat-flow-stage.stage-schedule .chat-flow-stage-head');
+      const getAssignBtn = () => [...(scheduleHead?.querySelectorAll('button') || [])].find(el => el.textContent.trim() === '指派');
+      await waitFor(() => !!getAssignBtn() && !getAssignBtn().disabled);
+      await click(getAssignBtn());
+      await waitFor(() => !!document.querySelector('.assign-picker-dialog'));
+      const assignDialogOk = document.querySelector('.assign-picker-dialog').textContent.includes('指派 Agent 执行') &&
+        document.querySelector('.assign-picker-dialog').textContent.includes('三屏聊天测试需求');
+      await click(document.querySelector('.assign-picker-dialog [aria-label="关闭指派浮层"]'));
+      await waitFor(() => !document.querySelector('.assign-picker-dialog'));
+
+      // REQ-370：中间与右侧分割线悬停/点击箭头收起 Flow，且不改变分割线宽度（6px）
+      const resizerEl = document.querySelector('.chat-mode-resizer');
+      const resizerWidthBefore = Math.round(resizerEl.getBoundingClientRect().width);
+      await click(resizerEl.querySelector('.chat-flow-collapse-btn'));
+      await waitFor(() => !document.querySelector('.chat-flow-panel'));
+      const resizerWidthCollapsed = Math.round(resizerEl.getBoundingClientRect().width);
+      await click(resizerEl.querySelector('.chat-flow-collapse-btn'));
+      await waitFor(() => !!document.querySelector('.chat-flow-panel'));
+      const flowCollapseOk = resizerWidthBefore === 6 && resizerWidthCollapsed === 6;
+
+      // REQ-369：聊天模式终端仅占中间聊天区宽度且配色与聊天界面一致（非固定黑色）
       const wsNow = await window.reqflow.getWorkspace();
       const activeProject = wsNow.state.projects.find(pr => pr.items.some(i => i.title === '三屏聊天测试需求'));
+      let chatTerminalOk = true;
+      if (activeProject?.dir && !activeProject.dir.startsWith('ssh://')) {
+        await waitFor(() => !!document.querySelector('.chat-pane .chat-terminal-host .terminal-collapsed-bar'));
+        const termHost = document.querySelector('.chat-pane .chat-terminal-host');
+        const paneRect = document.querySelector('.chat-pane').getBoundingClientRect();
+        const termRect = termHost.getBoundingClientRect();
+        const barBg = getComputedStyle(termHost.querySelector('.terminal-collapsed-bar')).backgroundColor;
+        const paneBg = getComputedStyle(document.querySelector('.chat-pane')).backgroundColor;
+        chatTerminalOk = termRect.right <= paneRect.right + 1 && barBg === paneBg && barBg !== 'rgb(28, 25, 23)';
+      }
+
+      // REQ-360：验证聊天框增删改需求池、显示状态及已排期需求锁定提示
       const scheduledItem = activeProject.items.find(i => i.title === '三屏聊天测试需求');
       window.reqflow.aiRequirements = async () => ({
         ok: true,
@@ -546,18 +605,7 @@
       const hasLockedHint = document.querySelector('.chat-feed').textContent.includes('不可通过聊天修改');
       const hasStagePill = [...document.querySelectorAll('.chat-stage-pill')].some(el => el.textContent.trim() === '排期表');
 
-      // REQ-362：聊天模式下数据看板 / 设置 / 帮助均可展开并收起回三屏聊天，不丢失未发送草稿与对话
-      await setVal('保留中的草稿文本');
-      let drawerCollapsibleOk = true;
-      for (const [label, selector] of [['数据看板', '.chat-drawer-stats .stats-panel'], ['设置', '.chat-drawer-settings .settings-page'], ['帮助 · CLI 参考', '.chat-drawer-help .help-panel.help-embedded']]) {
-        await click([...document.querySelectorAll('.side-foot button')].find(el => el.textContent.includes(label)));
-        await waitFor(() => !!document.querySelector('.chat-drawer-panel') && !!document.querySelector(selector));
-        await click(document.querySelector('.chat-drawer-collapse'));
-        await waitFor(() => !document.querySelector('.chat-drawer-panel'));
-        drawerCollapsibleOk &&= document.querySelector('.harness-input').value === '保留中的草稿文本' && document.querySelector('.chat-feed').textContent.includes('三屏聊天测试需求');
-      }
-
-      // REQ-367：验证 @ 搜索当前项目文件并插入相对路径，以及 /new 新建会话
+      // REQ-367 / REQ-374：验证 @ 搜索当前项目文件，以及 / 命令激活历史会话与新建会话
       const setValWithCaret = async text => {
         textarea.focus();
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, text);
@@ -577,20 +625,36 @@
         textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await waitFor(() => !document.querySelector('.harness-suggest-menu'));
       }
-      await setValWithCaret('/new');
-      await waitFor(() => !!document.querySelector('.harness-suggest-menu') && document.querySelector('.harness-suggest-menu').textContent.includes('/new'));
+      await setValWithCaret('/');
+      await waitFor(() => !!document.querySelector('.harness-suggest-menu'));
+      const slashMenuText = document.querySelector('.harness-suggest-menu').textContent;
+      const slashListsBothOk = slashMenuText.includes('/history') && slashMenuText.includes('/new');
+      await setValWithCaret('/history');
+      await waitFor(() => !!document.querySelector('.harness-suggest-menu'));
       textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-      await waitFor(() => !document.querySelector('.harness-suggest-menu') && !!document.querySelector('.chat-empty') && textarea.value === '');
-      const slashNewOk = !!document.querySelector('.chat-empty') && textarea.value === '';
+      await waitFor(() => !!document.querySelector('.chat-history-view'));
+      await click(document.querySelector('.chat-history-bar button'));
+      await waitFor(() => !document.querySelector('.chat-history-view') && !!document.querySelector('.harness-input'));
+      const textareaAfterHistory = document.querySelector('.harness-input');
+      textareaAfterHistory.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textareaAfterHistory, '/new');
+      textareaAfterHistory.setSelectionRange(4, 4);
+      textareaAfterHistory.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor(() => !!document.querySelector('.harness-suggest-menu') && document.querySelector('.harness-suggest-menu').textContent.includes('/new'));
+      textareaAfterHistory.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await waitFor(() => !document.querySelector('.harness-suggest-menu') && !!document.querySelector('.chat-empty') && textareaAfterHistory.value === '');
+      const slashCommandsOk = slashListsBothOk && !!document.querySelector('.chat-empty') && textareaAfterHistory.value === '';
 
       checks.chatMode = {
         ok: has3Panes && hasStages && hasHarness && cancelCalled && calls === 2 && hasTokenAndTpm && hasAddedBadge &&
-          noTopHeader && bottomToolsOk && popoverOutsideCloseOk && seamlessChatOk && darkChecklistNoGreen &&
-          Object.values(themeChecks).every(v => v.ok) && modalEditKeptChat && hasLockedHint && hasStagePill &&
-          drawerCollapsibleOk && atFileSearchOk && slashNewOk,
-        stages, cancelCalled, calls, metricsText, hasAddedBadge, noTopHeader, bottomToolsOk,
-        popoverOutsideCloseOk, seamlessChatOk, darkChecklistNoGreen, darkSubmittedBg, themeChecks,
-        modalEditKeptChat, hasLockedHint, hasStagePill, drawerCollapsibleOk, atFileSearchOk, slashNewOk,
+          reasoningSingleLineOk && noTopHeader && noSessionButtonsOk && singleRowBarOk && popoverOutsideCloseOk &&
+          seamlessChatOk && sidebarGradientOk && darkChecklistNoGreen && Object.values(themeChecks).every(v => v.ok) &&
+          modalEditKeptChat && verifyPublishBtnOk && assignDialogOk && flowCollapseOk && chatTerminalOk &&
+          hasLockedHint && hasStagePill && atFileSearchOk && slashCommandsOk,
+        stages, cancelCalled, calls, metricsText, hasAddedBadge, reasoningSingleLineOk, noTopHeader,
+        noSessionButtonsOk, singleRowBarOk, popoverOutsideCloseOk, seamlessChatOk, sidebarGradientOk,
+        darkChecklistNoGreen, darkSubmittedBg, themeChecks, modalEditKeptChat, verifyPublishBtnOk,
+        assignDialogOk, flowCollapseOk, chatTerminalOk, hasLockedHint, hasStagePill, atFileSearchOk, slashCommandsOk,
       };
     } finally {
       window.reqflow.aiRequirements = origReq;

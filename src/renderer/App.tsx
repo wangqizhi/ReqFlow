@@ -159,11 +159,9 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
   const [mode, setMode] = useState<'FLOW' | 'CHAT' | 'CONTENT' | 'SETTINGS' | 'STATS' | 'EXECUTING'>('FLOW');
-  const [chatDrawer, setChatDrawer] = useState<'stats' | 'settings' | 'help' | null>(null);
   const mainModeRef = useRef<'FLOW' | 'CHAT'>('FLOW');
   useEffect(() => {
     if (mode === 'FLOW' || mode === 'CHAT') mainModeRef.current = mode;
-    if (mode !== 'CHAT') setChatDrawer(null);
   }, [mode]);
   const [deleting, setDeleting] = useState<Project | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string } | null>(null); // REQ-111 文件夹删除确认
@@ -318,6 +316,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [publishConfirm, publishing]);
   const [completeConfirm, setCompleteConfirm] = useState<{ project: string; bulk?: boolean; items: { id: string; version: number; number: string }[] } | null>(null);
+  const [assignModal, setAssignModal] = useState<{ project: string; items: Item[]; selectedIds: string[] } | null>(null);
   const completingRef = useRef(false);
   const [completing, setCompleting] = useState(false);
   useEffect(() => {
@@ -326,9 +325,15 @@ export default function App() {
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
   }, [completeConfirm]);
-  // REQ-101/206/207：指派入口在提交验证弹窗，仅在弹窗打开且实验室开启「指派」时加载已配置的 Agent
+  useEffect(() => {
+    if (!assignModal) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setAssignModal(null); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [assignModal]);
+  // REQ-101/206/207/375：提交验证弹窗与聊天模式排期表指派浮层共用已配置的 Local Agent 列表
   const [assignEnabled] = useAssignSetting();
-  const { agents: localAgents } = useLocalAgents(!!completeConfirm && assignEnabled);
+  const { agents: localAgents } = useLocalAgents(!!assignModal || (!!completeConfirm && assignEnabled));
   const [codexBusy, setCodexBusy] = useState(false);
   const [bodyOverflows, setBodyOverflows] = useState(false); // 需求说明超出输入框（REQ-074）
   const [bodyExpanded, setBodyExpanded] = useState(false); // 打开放大编辑需求说明的大输入框
@@ -359,7 +364,7 @@ export default function App() {
 
   function switchProject(id: string) {
     setMode(current => current === 'CHAT' ? 'CHAT' : 'FLOW');
-    setChatDrawer(null);
+    setAssignModal(null);
     setNewMenu(false);
     setBackgroundEditing(false);
     setPid(id); setSelected([]); setBatchId(''); setQuery(''); setTabState(savedTab(id));
@@ -825,6 +830,7 @@ export default function App() {
       });
       setTerminalTabs(tabs => ({ ...tabs, [projectId]: 'agent' }));
       setCompleteConfirm(null);
+      setAssignModal(null);
       setTab('executing');
       notify(agentLogOnly(actual) ? '已启动 ' + agentName(actual) + ' 任务日志，等待插件完成需求' : '已在终端启动 ' + agentName(actual) + '，需求进入执行中');
     } catch (e: any) { notify(e.message, 'err'); }
@@ -1052,7 +1058,7 @@ export default function App() {
     if (!binding || !p) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || mode === 'SETTINGS') return;
-      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || completeConfirm || publishConfirm || dirConfirm || bulkConfirm || releaseItem || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
+      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || completeConfirm || assignModal || publishConfirm || dirConfirm || bulkConfirm || releaseItem || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('.xterm, [data-shortcut-capture="true"]')) return;
       if (!matchesShortcut(e, binding)) return;
@@ -1063,7 +1069,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, completeConfirm, publishConfirm, dirConfirm, bulkConfirm, releaseItem, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
+  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, completeConfirm, assignModal, publishConfirm, dirConfirm, bulkConfirm, releaseItem, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
   // REQ-333：修改项目引导词或源内容变化后，一键重新排期覆盖当前排期表中的待开发需求（排除已归档与执行中）
   const rescheduleTargets = useMemo(() => {
     if (!stale || !p) return [];
@@ -1338,6 +1344,62 @@ export default function App() {
           {aiTabVisible && <button className="terminal-tab" role="tab" aria-selected={activeTerminalTab === 'ai' && aiTabOpen} onClick={openAIConsole}>AI 交互{aiConsoleState.pending ? ' · 等待响应' : ''}</button>}
         </div>) : null;
 
+  const openProjectGuide = (initialTab = 'guide') => {
+    if (!p) return;
+    setGuideSaveMessage('');
+    setGuide(p.guidance); setDelivery(p.deliveryGuidance);
+    setRulesLimit(p.contextRulesLimit || DEFAULT_CONTEXT_RULES_LIMIT);
+    setTerminalCli(p.terminalCli || 'codex'); setTerminalFullAccess(p.terminalFullAccess !== false); setVersionFile(p.versionFile || '');
+    setVerifyKind(p.verifySource?.kind || 'none'); setVerifyValue(p.verifySource?.value || '');
+    setPublishMode(p.publishScript === undefined ? 'auto' : p.publishScript ? 'script' : 'none'); setPublishPath(p.publishScript || '');
+    setBaselineTpl(p.baselineTemplate || '');
+    setGuideSyncServer(p.serverAgent?.id || '');
+    void bridge.getServerAgents?.().then(r => { if (r?.ok) setServerAgents(r.servers || []); }).catch(() => {});
+    setGuideTab(initialTab);
+    setModal('guide');
+  };
+
+  const triggerPublishFromChat = () => {
+    if (publishing) {
+      void stopPublish();
+      return;
+    }
+    if (publishScript && p?.dir) {
+      if (pendingVerifyItems.length) setPublishConfirm(true);
+      else void runPublish();
+      return;
+    }
+    openProjectGuide('run');
+    notify('请先在「验证与发布」中配置发布脚本');
+  };
+
+  const hasTerminalDock = (projectTerminals && !!p) || aiTabOpen || (!projectTerminals && aiTabVisible && !terminalPanelOpen);
+  const chatTerminalThemed = mode === 'CHAT';
+  const terminalDock = hasTerminalDock ? <>
+      {projectTerminals && p && <>
+        {shellSession?.open && <div className="terminal-tab-panel" role="tabpanel" aria-label="PowerShell" style={{ display: activeTerminalTab === 'shell' ? undefined : 'none' }}><AgentTerminal chatThemed={chatTerminalThemed} tabs={terminalTabBar} key={shellSession.runId} runId={shellSession.runId} project={p.name} agent="PowerShell" onClose={minimizeTerminals} onState={v => setShellSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], done: v.done } } : s)} /></div>}
+        {(previousAgents[p.id] || []).map(session => <div key={session.runId} className="terminal-tab-panel" role="tabpanel" aria-label={agentName(session.agent) + ' 历史会话'} style={{ display: agentSession?.open && activeTerminalTab === session.runId ? undefined : 'none' }}><AgentTerminal chatThemed={chatTerminalThemed} tabs={terminalTabBar} runId={session.runId} project={p.name} agent={agentName(session.agent)} onClose={minimizeTerminals} /></div>)}
+        {agentSession?.open && !agentTerminalDetached && <div className="terminal-tab-panel" role="tabpanel" aria-label={agentName(agentSession.agent)} style={{ display: agentSession.open && activeTerminalTab === 'agent' ? undefined : 'none' }}>
+          <AgentTerminal chatThemed={chatTerminalThemed} tabs={terminalTabBar} key={agentSession.runId} runId={agentSession.runId} project={p.name} agent={agentName(agentSession.agent)} onDetach={bridge.openAgentTerminal ? detachAgentTerminal : undefined}
+            onClose={minimizeTerminals}
+            onState={state => setAgentSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], needsInput: state.needsInput, done: state.done } } : s)} />
+        </div>}
+        {publishTabVisible && terminalSession?.terminalRunId && terminalSession.terminalOpen && <div className="terminal-tab-panel" role="tabpanel" aria-label="发布" style={{ display: terminalSession.terminalOpen && activeTerminalTab === 'publish' ? undefined : 'none' }}>
+          <PublishTerminal chatThemed={chatTerminalThemed} tabs={terminalTabBar} key={terminalSession.terminalRunId} runId={terminalSession.terminalRunId} project={p.name} session={terminalSession} onDetach={bridge.openPublishTerminal ? detachTerminal : undefined} onClose={minimizeTerminals} />
+        </div>}
+        {/* REQ-243/258：所有终端收起时只保留底部一行信息栏；PowerShell 与发布终端合并为一个「终端」按钮，默认展开 PowerShell */}
+        {!terminalPanelOpen && <div className="terminal-collapsed-bar" role="toolbar" aria-label="终端">
+          {(shellSession || publishTabVisible || (agentSession && !agentTerminalDetached)) && <button className="publish-terminal-reopen" onClick={() => void openTerminal()}>终端</button>}
+          {agentSession && !agentTerminalDetached && <button className="publish-terminal-reopen" onClick={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'agent' })); setAgentSessions(s => ({ ...s, [p.id]: { ...s[p.id], open: true } })); }}>{agentName(agentSession.agent)} 终端{agentSession.needsInput && !agentSession.done ? ' · 等待输入' : ''}</button>}
+          {aiTabVisible && <button className="publish-terminal-reopen" onClick={openAIConsole}>AI 交互{aiConsoleState.pending ? ' · 等待响应' : ''}</button>}
+          {publishTabVisible && <button className="publish-terminal-reopen" onClick={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'publish' })); setTerminalOpen(p.id, true); }}>发布输出</button>}
+          {publishTabVisible && <PublishTail runId={terminalRunId!} failure={!publishing && !!terminalSession?.result && !terminalSession.result.ok} status={publishing ? publishStep || '准备发布…' : terminalSession?.result?.ok ? '发布完成' : '发布失败：' + (terminalSession?.result?.error || '执行失败')} onOpen={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'publish' })); setTerminalOpen(p.id, true); }} />}
+        </div>}
+      </>}
+      {aiTabOpen && <div className="terminal-tab-panel" role="tabpanel" aria-label="AI 交互" style={{ display: activeTerminalTab === 'ai' ? undefined : 'none' }}><AIConsole tabs={terminalTabBar} onClose={minimizeTerminals} /></div>}
+      {!projectTerminals && aiTabVisible && !terminalPanelOpen && <div className="terminal-collapsed-bar" role="toolbar" aria-label="终端"><button className="publish-terminal-reopen" onClick={openAIConsole}>AI 交互{aiConsoleState.pending ? ' · 等待响应' : ''}</button></div>}
+  </> : null;
+
   return (
     <div className={"app" + (bridge.windowControl ? " desktop-app" : "") + (mode === 'CHAT' ? " chat-shell" : "")}>
       {toast && <div className={'toast ' + toast.kind}>{toast.text}</div>}
@@ -1393,32 +1455,19 @@ export default function App() {
         </>}
         <div className="side-foot">
           <button
-            className={'btn plain' + (mode === 'STATS' || (mode === 'CHAT' && chatDrawer === 'stats') ? ' active' : '')}
-            aria-current={mode === 'STATS' || (mode === 'CHAT' && chatDrawer === 'stats') ? 'page' : undefined}
-            onClick={() => {
-              setNewMenu(false);
-              if (mode === 'CHAT') setChatDrawer(current => current === 'stats' ? null : 'stats');
-              else setMode('STATS');
-            }}
+            className={'btn plain' + (mode === 'STATS' ? ' active' : '')}
+            aria-current={mode === 'STATS' ? 'page' : undefined}
+            onClick={() => { setNewMenu(false); setMode('STATS'); }}
           ><BarChart />数据看板</button>
           <button
-            className={'btn plain' + (mode === 'SETTINGS' || (mode === 'CHAT' && chatDrawer === 'settings') ? ' active' : '')}
-            aria-current={mode === 'SETTINGS' || (mode === 'CHAT' && chatDrawer === 'settings') ? 'page' : undefined}
-            onClick={() => {
-              setNewMenu(false);
-              if (mode === 'CHAT') {
-                if (chatDrawer === 'settings') settingsPage.current?.requestLeave();
-                else setChatDrawer('settings');
-              } else setMode('SETTINGS');
-            }}
+            className={'btn plain' + (mode === 'SETTINGS' ? ' active' : '')}
+            aria-current={mode === 'SETTINGS' ? 'page' : undefined}
+            onClick={() => { setNewMenu(false); setMode('SETTINGS'); }}
           ><Settings />设置</button>
           <div className="side-help-update"><button
-            className={'btn plain' + (mode === 'CHAT' && chatDrawer === 'help' ? ' active' : '')}
+            className="btn plain"
             title="帮助 · CLI 参考"
-            onClick={() => {
-              if (mode === 'CHAT') setChatDrawer(current => current === 'help' ? null : 'help');
-              else setHelpOpen(true);
-            }}
+            onClick={() => setHelpOpen(true)}
           >
             <HelpCircle size={15} />帮助 · CLI 参考
           </button><UpdateButton /></div>
@@ -1479,108 +1528,36 @@ export default function App() {
             </div></article>;
           })}
         </>}</div></div> : mode === 'CONTENT' ? <ContentWorkspace projects={data.projects} prompts={data.contextPrompts || []} busy={busy} apply={act} notify={notify} /> : mode === 'CHAT' && p ? (
-          <div className="chat-workspace-host">
-            <div className={'chat-workspace-base' + (chatDrawer ? ' under-drawer' : '')} aria-hidden={!!chatDrawer || undefined}>
-              <ChatMode
-                project={p}
-                agentSession={agentSession}
-                busy={busy}
-                onInsertItems={insertChatCandidates}
-                onQuickAddItem={quickAddChatRequirement}
-                onUpdateItem={updateChatRequirement}
-                onDeleteItem={deleteChatRequirement}
-                onOpenSettings={() => { setSettingsTab('ai'); setChatDrawer('settings'); }}
-                onOpenDetail={item => { setEditing(item); setModal('detail'); }}
-                onOpenEditModal={item => edit(item)}
-                onNewItem={() => edit()}
-                onScheduleItems={ids => generate(ids)}
-                onSubmitVerify={item => void submitItem(item)}
-                onRevertItem={item => void revertItem(item)}
-                onVerifyPass={item => void recordPass(item)}
-                onVerifyFail={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('verify'); }}
-                onReopenArchived={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('regress'); }}
-                onCopyPrompt={items => void copyPrompt(items)}
-                notify={notify}
-              />
-            </div>
-
-            {chatDrawer && (
-              <section className="chat-drawer-panel" role="region" aria-label={chatDrawer === 'stats' ? '数据看板' : chatDrawer === 'settings' ? '设置' : '帮助 · CLI 参考'}>
-                <header className="chat-drawer-head">
-                  <div className="chat-drawer-title">
-                    {chatDrawer === 'stats' && <><BarChart size={16} /><strong>数据看板</strong></>}
-                    {chatDrawer === 'settings' && <><Settings size={16} /><strong>设置</strong></>}
-                    {chatDrawer === 'help' && <><HelpCircle size={16} /><strong>帮助 · CLI 参考</strong></>}
-                  </div>
-                  <button
-                    type="button"
-                    className="btn sm chat-drawer-collapse"
-                    aria-label="收起并返回聊天"
-                    disabled={chatDrawer === 'settings' && settingsBusy}
-                    onClick={() => {
-                      if (chatDrawer === 'settings') settingsPage.current?.requestLeave();
-                      else setChatDrawer(null);
-                    }}
-                  >
-                    <ChevronDown size={14} />收起
-                  </button>
-                </header>
-
-                {chatDrawer === 'stats' && (
-                  <div className="chat-drawer-body chat-drawer-stats">
-                    <StatsPanel workspace={data} />
-                  </div>
-                )}
-
-                {chatDrawer === 'settings' && (
-                  <div className="chat-drawer-body chat-drawer-settings">
-                    <nav className="chat-drawer-tabs" role="tablist" aria-label="设置分类">
-                      {allSettingsTabs.map(([id, title]) => (
-                        <button
-                          key={id}
-                          type="button"
-                          role="tab"
-                          aria-selected={settingsTab === id}
-                          className={settingsTab === id ? 'on' : ''}
-                          disabled={settingsBusy}
-                          onClick={() => setSettingsTab(id)}
-                        >
-                          {title}
-                          {id === 'agents' && modsUpdates > 0 && <span className="small-count">{modsUpdates}</span>}
-                        </button>
-                      ))}
-                    </nav>
-                    <div className="chat-drawer-settings-content">
-                      {settingsModsTab && <ModsPage tab={settingsTab} projectDir={p?.dir} onUpdateCountChange={setModsUpdates} notify={notify} />}
-                      <div className="settings-host" style={settingsModsTab ? { display: 'none' } : undefined}>
-                        <SettingsPage
-                          ref={settingsPage}
-                          tab={settingsTab}
-                          project={p}
-                          onBusyChange={setSettingsBusy}
-                          onLeave={() => { setChatDrawer(null); void load({ quiet: true }); }}
-                          notify={notify}
-                          onArchived={() => void load({ quiet: true })}
-                          onExport={async () => {
-                            const result = await bridge.getWorkspace();
-                            if (!result.ok) throw Error(result.error || '读取工作区失败');
-                            download(JSON.stringify(result.state, null, 2), 'reqflow-backup.json');
-                            notify('全部数据已导出');
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {chatDrawer === 'help' && (
-                  <div className="chat-drawer-body chat-drawer-help">
-                    <HelpOverlay embedded onClose={() => setChatDrawer(null)} />
-                  </div>
-                )}
-              </section>
-            )}
-          </div>
+          <ChatMode
+            project={p}
+            agentSession={agentSession}
+            busy={busy}
+            onInsertItems={insertChatCandidates}
+            onQuickAddItem={quickAddChatRequirement}
+            onUpdateItem={updateChatRequirement}
+            onDeleteItem={deleteChatRequirement}
+            onOpenSettings={() => { setSettingsTab('ai'); setMode('SETTINGS'); }}
+            onOpenDetail={item => { setEditing(item); setModal('detail'); }}
+            onOpenEditModal={item => edit(item)}
+            onNewItem={() => edit()}
+            onScheduleItems={ids => generate(ids)}
+            onSubmitVerify={item => void submitItem(item)}
+            onRevertItem={item => void revertItem(item)}
+            onVerifyPass={item => void recordPass(item)}
+            onVerifyFail={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('verify'); }}
+            onReopenArchived={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('regress'); }}
+            onCopyPrompt={items => void copyPrompt(items)}
+            onOpenAssign={items => {
+              if (!items.length || !p) return;
+              setAssignModal({ project: p.id, items, selectedIds: items.map(i => i.id) });
+            }}
+            publishScript={publishScript}
+            publishing={publishing}
+            publishStopping={!!terminalSession?.stopping}
+            onPublish={triggerPublishFromChat}
+            terminalSlot={terminalDock}
+            notify={notify}
+          />
         ) : <>
         <section className="title-row">
           <div>
@@ -1896,28 +1873,7 @@ export default function App() {
         ].join('\n\n') });
       }}><div className="dialog-head"><h3>功能转上下文</h3><button type="button" className="icon-btn" aria-label="关闭" onClick={() => setContextWizard(false)}><X /></button></div><label className="field">指定现有功能<input autoFocus required value={contextFeature} onChange={e => setContextFeature(e.target.value)} placeholder="例如：需求排期、终端" /></label><p className="muted">生成一条需求，由 Agent 阅读代码并通过 CLI 提交该功能与上下文的简短说明及相关代码。</p><div className="settings-actions"><button type="button" className="btn" onClick={() => setContextWizard(false)}>取消</button><button className="btn primary" disabled={!contextFeature.trim()}>生成需求</button></div></form></div>}
       {rulesOpen && p && <div className="overlay" role="dialog" aria-modal="true" aria-label="项目守则" onClick={e => { if (e.target === e.currentTarget) setRulesOpen(false); }}><div className="dialog"><div className="dialog-head"><div><h3>项目守则 · 自动生成</h3><p>{Array.from(p.contextRules || '').length} / {p.contextRulesLimit || DEFAULT_CONTEXT_RULES_LIMIT} 字 · 仅保留上下文与功能的联系</p></div><button className="icon-btn" aria-label="关闭守则" onClick={() => setRulesOpen(false)}><X /></button></div><div className="md-preview" dangerouslySetInnerHTML={{ __html: renderMarkdown(p.contextRules || '') }} /></div></div>}
-      {projectTerminals && p && <>
-        {shellSession?.open && <div className="terminal-tab-panel" role="tabpanel" aria-label="PowerShell" style={{ display: activeTerminalTab === 'shell' ? undefined : 'none' }}><AgentTerminal tabs={terminalTabBar} key={shellSession.runId} runId={shellSession.runId} project={p.name} agent="PowerShell" onClose={minimizeTerminals} onState={v => setShellSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], done: v.done } } : s)} /></div>}
-        {(previousAgents[p.id] || []).map(session => <div key={session.runId} className="terminal-tab-panel" role="tabpanel" aria-label={agentName(session.agent) + ' 历史会话'} style={{ display: agentSession?.open && activeTerminalTab === session.runId ? undefined : 'none' }}><AgentTerminal tabs={terminalTabBar} runId={session.runId} project={p.name} agent={agentName(session.agent)} onClose={minimizeTerminals} /></div>)}
-        {agentSession?.open && !agentTerminalDetached && <div className="terminal-tab-panel" role="tabpanel" aria-label={agentName(agentSession.agent)} style={{ display: agentSession.open && activeTerminalTab === 'agent' ? undefined : 'none' }}>
-          <AgentTerminal tabs={terminalTabBar} key={agentSession.runId} runId={agentSession.runId} project={p.name} agent={agentName(agentSession.agent)} onDetach={bridge.openAgentTerminal ? detachAgentTerminal : undefined}
-            onClose={minimizeTerminals}
-            onState={state => setAgentSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], needsInput: state.needsInput, done: state.done } } : s)} />
-        </div>}
-        {publishTabVisible && terminalSession?.terminalRunId && terminalSession.terminalOpen && <div className="terminal-tab-panel" role="tabpanel" aria-label="发布" style={{ display: terminalSession.terminalOpen && activeTerminalTab === 'publish' ? undefined : 'none' }}>
-          <PublishTerminal tabs={terminalTabBar} key={terminalSession.terminalRunId} runId={terminalSession.terminalRunId} project={p.name} session={terminalSession} onDetach={bridge.openPublishTerminal ? detachTerminal : undefined} onClose={minimizeTerminals} />
-        </div>}
-        {/* REQ-243/258：所有终端收起时只保留底部一行信息栏；PowerShell 与发布终端合并为一个「终端」按钮，默认展开 PowerShell */}
-        {!terminalPanelOpen && <div className="terminal-collapsed-bar" role="toolbar" aria-label="终端">
-          {(shellSession || publishTabVisible || (agentSession && !agentTerminalDetached)) && <button className="publish-terminal-reopen" onClick={() => void openTerminal()}>终端</button>}
-          {agentSession && !agentTerminalDetached && <button className="publish-terminal-reopen" onClick={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'agent' })); setAgentSessions(s => ({ ...s, [p.id]: { ...s[p.id], open: true } })); }}>{agentName(agentSession.agent)} 终端{agentSession.needsInput && !agentSession.done ? ' · 等待输入' : ''}</button>}
-          {aiTabVisible && <button className="publish-terminal-reopen" onClick={openAIConsole}>AI 交互{aiConsoleState.pending ? ' · 等待响应' : ''}</button>}
-          {publishTabVisible && <button className="publish-terminal-reopen" onClick={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'publish' })); setTerminalOpen(p.id, true); }}>发布输出</button>}
-          {publishTabVisible && <PublishTail runId={terminalRunId!} failure={!publishing && !!terminalSession?.result && !terminalSession.result.ok} status={publishing ? publishStep || '准备发布…' : terminalSession?.result?.ok ? '发布完成' : '发布失败：' + (terminalSession?.result?.error || '执行失败')} onOpen={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'publish' })); setTerminalOpen(p.id, true); }} />}
-        </div>}
-      </>}
-      {aiTabOpen && <div className="terminal-tab-panel" role="tabpanel" aria-label="AI 交互" style={{ display: activeTerminalTab === 'ai' ? undefined : 'none' }}><AIConsole tabs={terminalTabBar} onClose={minimizeTerminals} /></div>}
-      {!projectTerminals && aiTabVisible && !terminalPanelOpen && <div className="terminal-collapsed-bar" role="toolbar" aria-label="终端"><button className="publish-terminal-reopen" onClick={openAIConsole}>AI 交互{aiConsoleState.pending ? ' · 等待响应' : ''}</button></div>}
+      {mode !== 'CHAT' && terminalDock}
       </div>
 
       {bulkConfirm && <div className="overlay" role="dialog" aria-modal="true" aria-label="确认批量操作"><div className="dialog"><div className="dialog-head"><h3>确认批量{bulkConfirm === 'global' || tab === 'executing' ? '释放' : '退回'}</h3></div><p>将处理选中的 {bulkConfirm === 'global' ? globalSelected.length : selected.length} 条需求。{(bulkConfirm === 'global' || tab === 'executing') && '释放任务后，原执行者将无法回写。'}</p><div className="settings-actions"><button className="btn" disabled={busy} onClick={() => setBulkConfirm(null)}>取消</button><button className="btn primary" disabled={busy} onClick={() => { const target = bulkConfirm; setBulkConfirm(null); void (target === 'global' ? bulkReleaseGlobal() : bulkAction()); }}>确认</button></div></div></div>}
@@ -1987,6 +1943,117 @@ export default function App() {
           {!assignEnabled && <p className="settings-hint">实验室未开启「指派」，这里只确认是否完成。需要 Agent 执行时，先在「插件 / MOD / AGENT → 实验室」打开「指派」，再回到这里选择 Codex / pi / Claude Code / DeepSeek Harness / Antigravity (agy)。</p>}
           <div className="settings-actions"><button className="btn" disabled={busy || completing} onClick={() => setCompleteConfirm(null)}>取消</button><button className="btn primary" disabled={busy || completing} onClick={() => void confirmComplete()}>确认已完成，提交验证</button>{assignEnabled && <button className="btn plain" disabled={busy || completing} onClick={() => { setCompleteConfirm(null); setSettingsTab('agents'); setMode('SETTINGS'); setNewMenu(false); }}>配置 Agent</button>}</div>
         </div></div>}
+      {assignModal && p && assignModal.project === p.id && (() => {
+        const pickedItems = assignModal.items
+          .map(item => p.items.find(i => i.id === item.id) || item)
+          .filter(item => assignModal.selectedIds.includes(item.id));
+        const terminalAgentsReady = TERMINAL_AGENTS.filter(id => localAgents?.includes(id));
+        const nonTerminalAgentsReady = (localAgents || []).filter(id => !TERMINAL_AGENTS.includes(id));
+        const hasAssigned = pickedItems.some(item => (item.executor || 'ai') !== 'ai');
+        const canLaunchTerminal = !codexBusy && !busy && !!p.dir && !!bridge.startAgent && pickedItems.length > 0 && pickedItems.every(item => (item.executor || 'ai') === 'ai' && !executing(item));
+        return (
+          <div className="overlay" role="dialog" aria-modal="true" aria-label="指派 Agent 执行"
+            onClick={e => { if (!busy && !codexBusy && e.target === e.currentTarget) setAssignModal(null); }}>
+            <div className="dialog assign-picker-dialog">
+              <div className="dialog-head">
+                <div>
+                  <h3>指派 Agent 执行</h3>
+                  <p>勾选排期表中的需求，选择 Agent 在项目目录启动终端或指派领取。</p>
+                </div>
+                <button type="button" className="icon-btn" disabled={busy || codexBusy} aria-label="关闭指派浮层" onClick={() => setAssignModal(null)}><X /></button>
+              </div>
+
+              <div className="assign-list">
+                {assignModal.items.map(raw => {
+                  const fresh = p.items.find(i => i.id === raw.id) || raw;
+                  const checked = assignModal.selectedIds.includes(fresh.id);
+                  const executor = fresh.executor || 'ai';
+                  return (
+                    <label className="assign-row assign-pick-row" key={fresh.id}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={busy || codexBusy}
+                        onChange={e => setAssignModal(prev => prev ? {
+                          ...prev,
+                          selectedIds: e.target.checked
+                            ? [...new Set([...prev.selectedIds, fresh.id])]
+                            : prev.selectedIds.filter(id => id !== fresh.id),
+                        } : null)}
+                      />
+                      <div className="assign-row-info">
+                        <code>{fresh.number}</code>
+                        {fresh.title && <span className="assign-title" title={fresh.title}>{fresh.title}</span>}
+                        {!fresh.title && <span className="assign-title" title={fresh.body}>{fresh.body}</span>}
+                        <span className={'assign-state' + (executor === 'ai' ? '' : ' assigned')}>{executorLabel(executor)}</span>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              {localAgents === null ? (
+                <p className="settings-hint">正在读取已配置的 Local Agent…</p>
+              ) : localAgents.length === 0 ? (
+                <p className="settings-hint">还没有已配置的 Local Agent，请先前往「设置 → Local Agent」启用后再指派。</p>
+              ) : (
+                <div className="assign-agent-section">
+                  <div className="assign-agent-grid" role="group" aria-label="选择要指派的 Agent">
+                    {terminalAgentsReady.map(id => (
+                      <button
+                        key={id}
+                        type="button"
+                        className="btn assign-agent-btn"
+                        disabled={!canLaunchTerminal}
+                        title={`合并已选 ${pickedItems.length} 条需求并在项目目录启动 ${agentName(id)}`}
+                        onClick={() => void startAgentSession(pickedItems, id)}
+                      >
+                        <Terminal size={14} />
+                        <span>{agentName(id)}</span>
+                      </button>
+                    ))}
+                    {nonTerminalAgentsReady.map(id => (
+                      <button
+                        key={id}
+                        type="button"
+                        className="btn assign-agent-btn"
+                        disabled={busy || !pickedItems.length}
+                        title={`指派给 ${agentName(id)} 领取执行`}
+                        onClick={async () => {
+                          await assignItems(pickedItems.map(i => i.id), 'agent:' + id);
+                        }}
+                      >
+                        <Terminal size={14} />
+                        <span>{agentName(id)}</span>
+                      </button>
+                    ))}
+                    {hasAssigned && (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy || !pickedItems.length}
+                        onClick={() => void assignItems(pickedItems.map(i => i.id), 'ai')}
+                      >
+                        取消指派
+                      </button>
+                    )}
+                  </div>
+                  <p className="settings-hint">
+                    Codex / Pi / Claude Code / DeepSeek Harness / Antigravity (agy) 启动交互终端执行；ZCode 启动只读任务日志。{!p.dir && '（当前项目未关联本地目录，需先关联目录后才可启动终端。）'}
+                  </p>
+                </div>
+              )}
+
+              <div className="dialog-actions">
+                <button type="button" className="btn plain" disabled={busy || codexBusy} onClick={() => { setAssignModal(null); setSettingsTab('agents'); setMode('SETTINGS'); }}>
+                  <Settings size={14} />配置 Agent
+                </button>
+                <button type="button" className="btn" disabled={busy || codexBusy} onClick={() => setAssignModal(null)}>关闭</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {publishConfirm && pendingVerifyItems.length > 0 && (
         <div className="overlay" role="dialog" aria-modal="true" aria-label="还有未验证的功能"
           onClick={(e) => { if (!publishing && e.target === e.currentTarget) setPublishConfirm(false); }}>
@@ -2002,7 +2069,7 @@ export default function App() {
             <div className="settings-actions">
               <button className="btn" onClick={() => setPublishConfirm(false)}>取消</button>
               <button className="btn" disabled={publishing} onClick={() => void runPublish()}>仍要发布</button>
-              <button className="btn primary" onClick={() => { setPublishConfirm(false); changeTab('pending_verification'); }}>去验证</button>
+              <button className="btn primary" onClick={() => { setPublishConfirm(false); if (mode !== 'CHAT') changeTab('pending_verification'); }}>去验证</button>
             </div>
           </div>
         </div>
