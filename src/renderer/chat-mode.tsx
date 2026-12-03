@@ -299,7 +299,7 @@ export interface ChatModeProps {
 
 function getLiveStage(project: Project, item: Item, agentSession?: AgentSession) {
   if (item.archived) return { key: 'archived' as const, label: '归档', editable: false };
-  if (itemExecuting(item, agentSession)) return { key: 'executing' as const, label: '执行中', editable: false };
+  if (itemExecuting(item, agentSession, project)) return { key: 'executing' as const, label: '执行中', editable: false };
   if (item.status === 'pending_verification') return { key: 'pending_verification' as const, label: '待验证', editable: false };
   if (item.status === 'in_progress' || (item.status === 'ready' && !!scheduledBatch(project, item))) {
     return { key: 'schedule' as const, label: '排期表', editable: false };

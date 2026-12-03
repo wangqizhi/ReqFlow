@@ -55,8 +55,8 @@ function archivedDate(item: Item) {
 function defaultOpenStage(project: Project, agentSession?: AgentSession): StageKey {
   const items = project.items || [];
   const scheduled = new Set(items.filter(item => scheduledBatch(project, item)).map(item => item.id));
-  if (items.some(item => !item.archived && !itemExecuting(item, agentSession) && item.status === 'ready' && !scheduled.has(item.id))) return 'pool';
-  if (items.some(item => !item.archived && (itemExecuting(item, agentSession) || item.status === 'in_progress' || (item.status === 'ready' && scheduled.has(item.id))))) return 'schedule';
+  if (items.some(item => !item.archived && !itemExecuting(item, agentSession, project) && item.status === 'ready' && !scheduled.has(item.id))) return 'pool';
+  if (items.some(item => !item.archived && (itemExecuting(item, agentSession, project) || item.status === 'in_progress' || (item.status === 'ready' && scheduled.has(item.id))))) return 'schedule';
   if (items.some(item => !item.archived && item.status === 'pending_verification')) return 'verify';
   return 'pool';
 }
@@ -93,15 +93,15 @@ export function ChatFlowPanel({
   const stages = useMemo(() => {
     const items = project.items || [];
     const pool = items
-      .filter(item => !item.archived && !itemExecuting(item, agentSession) && item.status === 'ready' && !scheduledIds.has(item.id))
+      .filter(item => !item.archived && !itemExecuting(item, agentSession, project) && item.status === 'ready' && !scheduledIds.has(item.id))
       .filter(matches)
       .sort((a, b) => Number(b.number.replace('REQ-', '')) - Number(a.number.replace('REQ-', '')));
 
     const schedule = items
-      .filter(item => !item.archived && (itemExecuting(item, agentSession) || item.status === 'in_progress' || (item.status === 'ready' && scheduledIds.has(item.id))))
+      .filter(item => !item.archived && (itemExecuting(item, agentSession, project) || item.status === 'in_progress' || (item.status === 'ready' && scheduledIds.has(item.id))))
       .filter(matches)
       .sort((a, b) => {
-        const execDiff = Number(itemExecuting(b, agentSession)) - Number(itemExecuting(a, agentSession));
+        const execDiff = Number(itemExecuting(b, agentSession, project)) - Number(itemExecuting(a, agentSession, project));
         if (execDiff !== 0) return execDiff;
         return a.priority.localeCompare(b.priority);
       });
@@ -123,7 +123,7 @@ export function ChatFlowPanel({
   const allPoolIdSet = useMemo(() => {
     return new Set(
       (project.items || [])
-        .filter(item => !item.archived && !itemExecuting(item, agentSession) && item.status === 'ready' && !scheduledIds.has(item.id))
+        .filter(item => !item.archived && !itemExecuting(item, agentSession, project) && item.status === 'ready' && !scheduledIds.has(item.id))
         .map(item => item.id)
     );
   }, [project, agentSession, scheduledIds]);
@@ -239,7 +239,7 @@ export function ChatFlowPanel({
           const isCollapsed = openStage !== key;
           const shown = key === 'archived' ? list.slice(0, archivedLimit) : list;
           const isEmpty = list.length === 0;
-          const executing = key === 'schedule' ? list.filter(item => itemExecuting(item, agentSession)).length : 0;
+          const executing = key === 'schedule' ? list.filter(item => itemExecuting(item, agentSession, project)).length : 0;
           const waiting = list.length - executing;
           const verifyPublished = key === 'verify' && pendingVerificationPublished(project);
           return (
@@ -308,9 +308,9 @@ export function ChatFlowPanel({
                     <button
                       type="button"
                       className="btn sm plain chat-flow-stage-btn"
-                      disabled={busy || !list.some(item => !itemExecuting(item, agentSession))}
+                      disabled={busy || !list.some(item => !itemExecuting(item, agentSession, project))}
                       title="弹出浮层选择 Agent 指派排期表中的需求"
-                      onClick={() => onOpenAssign(list.filter(item => !itemExecuting(item, agentSession)))}
+                      onClick={() => onOpenAssign(list.filter(item => !itemExecuting(item, agentSession, project)))}
                     >
                       <Terminal size={12} />指派
                     </button>
@@ -318,7 +318,7 @@ export function ChatFlowPanel({
                       type="button"
                       className="btn sm plain chat-flow-stage-btn"
                       title="复制排期表 Prompt"
-                      onClick={() => onCopyPrompt(list.filter(item => !itemExecuting(item, agentSession)))}
+                      onClick={() => onCopyPrompt(list.filter(item => !itemExecuting(item, agentSession, project)))}
                     >
                       <Copy size={12} />Prompt
                     </button>
@@ -351,9 +351,9 @@ export function ChatFlowPanel({
                   ) : (
                     <>
                       {shown.map(item => {
-                        const isExec = itemExecuting(item, agentSession);
+                        const isExec = itemExecuting(item, agentSession, project);
                         const activeExec = activeAIExecution(item);
-                        const sessionOwned = !activeExec && !!agentSession && sessionOwnsItem(item, agentSession);
+                        const sessionOwned = !activeExec && !!agentSession && sessionOwnsItem(item, agentSession, project);
                         const execAgentLabel = activeExec
                           ? `${agentName(activeExec.client)} 独占执行中`
                           : sessionOwned && agentSession

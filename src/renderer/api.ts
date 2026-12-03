@@ -10,6 +10,7 @@ import type { AIDraft } from '../core/ai';
 import type { BackupSettings, BackupStatus, RemoteSettings } from '../core/remote';
 import type { UpdateState } from '../core/update';
 import type { PublishLogSettings, PublishRequestLog } from '../core/publish-log';
+import type { AgentAssignment } from './agent-session';
 
 import type { AIRequirementToolCall, ChatDraft, ChatModelInfo, ChatHistoryEntry, ChatMessage, ChatPoolAction, ChatSourceCounts, ChatSources, ChatSubmissionReceipt, ChatTurn, ChatTurnUsage } from '../core/ai-chat';
 
@@ -96,7 +97,7 @@ export type TerminalSession = Omit<PublishSession, 'result'> & { project: string
 export type TerminalPeer = { runId: string; agent?: string };
 export interface ReqFlowBridge {
   startShell?(project: string): Promise<{ ok: boolean; runId?: string; error?: string }>;
-  startAgent?(project: string, agent: string, ids: string[]): Promise<{ ok: boolean; runId?: string; agent?: string; items?: string[]; error?: string }>;
+  startAgent?(project: string, agent: string, ids: string[]): Promise<{ ok: boolean; runId?: string; agent?: string; items?: string[]; assignments?: Record<string, AgentAssignment>; error?: string }>;
   readAgent?(runId: string, offset: number): Promise<{ ok: boolean; data?: string; offset?: number; done?: boolean; idleMs?: number; error?: string }>;
   /** 终端收起后轮询会话状态（是否仍在运行、距上次输出的毫秒数），不需要传输终端内容。 */
   agentStatus?(runId: string): Promise<{ ok: boolean; done?: boolean; idleMs?: number; error?: string }>;

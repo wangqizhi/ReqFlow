@@ -167,12 +167,16 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 		for _, value := range ids {
 			id := coreString(value)
 			item := coreFind(coreList(p["items"]), value)
-			if slices.Contains(itemIDs, id) || item == nil || coreExecutor(item) != "ai" || ActiveAIExecution(item) != nil || ScheduledBatch(p, item) == nil || coreTruthy(item["archived"]) || !coreIn(coreString(item["status"]), "ready", "in_progress") {
+			if slices.Contains(itemIDs, id) || item == nil || coreExecutor(item) != "ai" || ActiveAIExecution(item) != nil || coreTruthy(item["archived"]) || !coreIn(coreString(item["status"]), "ready", "in_progress") {
+				return nil, errors.New("需求不可指派，请刷新排期状态")
+			}
+			batch := ScheduledBatch(p, item)
+			if batch == nil {
 				return nil, errors.New("需求不可指派，请刷新排期状态")
 			}
 			items = append(items, item)
 			itemIDs = append(itemIDs, id)
-			assignments[id] = agentAssignment{version: coreNum(item["version"]), batch: coreString(ScheduledBatch(p, item)["id"])}
+			assignments[id] = agentAssignment{version: coreNum(item["version"]), batch: coreString(batch["id"])}
 			labels = append(labels, coreString(item["number"])+"（需求 ID："+id+"）")
 		}
 		b.agentMu.Lock()
@@ -193,21 +197,23 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 				if dshAssignmentsFinished(p, r.items) {
 					continue
 				}
-				// A rejected/edited requirement is a new round. Retire its old TUI
-				// before the renderer's asynchronous stop request reaches us.
-				if !agentHasCurrentAssignments(p, r) {
-					go r.close()
+				// A reverted or rescheduled requirement also ends its assignment, even
+				// when its version has not changed. Keep terminals available for verification.
+				if !agentHasCurrentAssignments(p, r, false) {
+					if !agentHasCurrentAssignments(p, r, true) {
+						go r.close()
+					}
 					continue
 				}
 				if r.agent == agent && len(r.items) == len(itemIDs) && func() bool {
 					for _, id := range itemIDs {
-						if !slices.Contains(r.items, id) {
+						if r.assignments[id] != assignments[id] {
 							return false
 						}
 					}
 					return true
 				}() {
-					return desktopOK(map[string]any{"runId": id, "agent": r.agent}), nil
+					return agentStarted(id, r), nil
 				}
 				if agent == "dsh" && r.agent == agent && dshAssignmentsFinished(p, r.items) {
 					if err := queueDshPrompt(r, prompt); err != nil {
@@ -222,7 +228,7 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 						}
 						r.assignments[itemID] = assignments[itemID]
 					}
-					return desktopOK(map[string]any{"runId": id, "agent": r.agent, "items": r.items}), nil
+					return agentStarted(id, r), nil
 				}
 				return nil, errors.New("此项目已有 " + agentTerminalLabel(r.agent) + " 会话，请先完成或停止当前会话")
 			}
@@ -244,7 +250,7 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 		drained := make(chan struct{})
 		go func() { defer close(drained); r.collect() }()
 		go b.waitAgent(r, drained)
-		return desktopOK(map[string]any{"runId": id}), nil
+		return agentStarted(id, r), nil
 	}
 	b.agentMu.Lock()
 	r := b.agentRuns[desktopText(args, 0)]
@@ -412,10 +418,24 @@ func dshAssignmentsFinished(project map[string]any, ids []string) bool {
 	return true
 }
 
-func agentHasCurrentAssignments(project map[string]any, run *agentRun) bool {
+func agentStarted(id string, run *agentRun) map[string]any {
+	assignments := make(map[string]any, len(run.assignments))
+	for itemID, assignment := range run.assignments {
+		assignments[itemID] = map[string]any{"version": assignment.version, "batchId": assignment.batch}
+	}
+	return desktopOK(map[string]any{"runId": id, "agent": run.agent, "items": run.items, "assignments": assignments})
+}
+
+func agentHasCurrentAssignments(project map[string]any, run *agentRun, includeVerification bool) bool {
 	for id, assignment := range run.assignments {
 		item := coreFind(coreList(project["items"]), id)
-		if item != nil && !coreTruthy(item["archived"]) && item["status"] != "archived" && coreNum(item["version"]) == assignment.version {
+		if item == nil || coreTruthy(item["archived"]) || coreNum(item["version"]) != assignment.version {
+			continue
+		}
+		if includeVerification && item["status"] == "pending_verification" {
+			return true
+		}
+		if coreIn(coreString(item["status"]), "ready", "in_progress") && coreExecutor(item) == "ai" && ScheduledBatch(project, item)["id"] == assignment.batch {
 			return true
 		}
 	}

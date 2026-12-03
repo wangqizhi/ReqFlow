@@ -20,23 +20,35 @@ func TestAgentAssignmentAfterVerificationFailure(t *testing.T) {
 	p = mutate(map[string]any{"op": "generate", "ids": []any{id}})
 	batch := ScheduledBatch(p, coreFind(coreList(p["items"]), id))
 	run := &agentRun{assignments: map[string]agentAssignment{id: {version: 1, batch: coreString(batch["id"])}}}
-	if !agentHasCurrentAssignments(p, run) {
+	if !agentHasCurrentAssignments(p, run, false) {
 		t.Fatal("new assignment must remain open before claim")
 	}
+	p = mutate(map[string]any{"op": "revert", "id": id})
+	if agentHasCurrentAssignments(p, run, true) {
+		t.Fatal("a reverted assignment must end even when its version is unchanged")
+	}
+	p = mutate(map[string]any{"op": "generate", "ids": []any{id}})
+	if agentHasCurrentAssignments(p, run, true) {
+		t.Fatal("a new batch must not revive an assignment of the same version")
+	}
+	// Reassign the new batch before completing it.
+	batch = ScheduledBatch(p, coreFind(coreList(p["items"]), id))
+	run.assignments[id] = agentAssignment{version: 1, batch: coreString(batch["id"])}
 	p = mutate(map[string]any{"op": "complete", "id": id, "batch": batch["id"], "version": 1, "summary": "round one complete"})
-	if !agentHasCurrentAssignments(p, run) {
+	if !agentHasCurrentAssignments(p, run, true) || agentHasCurrentAssignments(p, run, false) {
 		t.Fatal("keep completed terminal during verification")
 	}
 	p = mutate(map[string]any{"op": "verify", "id": id, "pass": false, "note": "needs changes"})
-	if agentHasCurrentAssignments(p, run) {
+	if agentHasCurrentAssignments(p, run, true) {
 		t.Fatal("old terminal must not block the rejected version")
 	}
 	p = mutate(map[string]any{"op": "generate", "ids": []any{id}})
-	if agentHasCurrentAssignments(p, run) {
+	if agentHasCurrentAssignments(p, run, true) {
 		t.Fatal("new schedule must not revive old assignment")
 	}
-	current := &agentRun{assignments: map[string]agentAssignment{id: {version: 2}}}
-	if !agentHasCurrentAssignments(p, current) {
+	batch = ScheduledBatch(p, coreFind(coreList(p["items"]), id))
+	current := &agentRun{assignments: map[string]agentAssignment{id: {version: 2, batch: coreString(batch["id"])}}}
+	if !agentHasCurrentAssignments(p, current, false) {
 		t.Fatal("new round can be assigned")
 	}
 	// A different item still in verification keeps its output available.
@@ -44,10 +56,13 @@ func TestAgentAssignmentAfterVerificationFailure(t *testing.T) {
 	for _, v := range coreList(p["items"]) {
 		i := coreMap(v)
 		if i["id"] != id {
-			run.assignments[coreString(i["id"])] = agentAssignment{version: coreNum(i["version"])}
+			other := coreString(i["id"])
+			p = mutate(map[string]any{"op": "generate", "ids": []any{other}})
+			batch = ScheduledBatch(p, coreFind(coreList(p["items"]), other))
+			run.assignments[other] = agentAssignment{version: coreNum(i["version"]), batch: coreString(batch["id"])}
 		}
 	}
-	if !agentHasCurrentAssignments(p, run) {
+	if !agentHasCurrentAssignments(p, run, false) {
 		t.Fatal("one current assignment must keep a combined session alive")
 	}
 }

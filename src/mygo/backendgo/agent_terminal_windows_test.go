@@ -124,6 +124,9 @@ $value=Read-Host 'message'
 	if batch && !strings.Contains(output, "second-selected-task") {
 		t.Fatal("combined prompt missing second requirement", output)
 	}
+	if !strings.Contains(output, "需求 ID 限定领取范围") || strings.Contains(output, "单条需求") {
+		t.Fatal("terminal startup did not use the assigned task scope", output)
+	}
 	if strings.Contains(output, "excluded-task") {
 		t.Fatal(output)
 	}

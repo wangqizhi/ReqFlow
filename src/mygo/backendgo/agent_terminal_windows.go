@@ -94,7 +94,7 @@ func startAgentPTY(root, agent, prompt string) (agentPTY, error) {
 	}
 	file.Close()
 	// Keep arbitrarily long requirement text out of the Windows command line.
-	encodedPrompt := base64.StdEncoding.EncodeToString([]byte("请读取 UTF-8 任务文件并执行其中的单条需求：" + name))
+	encodedPrompt := base64.StdEncoding.EncodeToString([]byte("请读取 UTF-8 任务文件，使用 ReqFlow Agent 按文件列出的需求 ID 限定领取范围，并执行本次成功领取的全部需求。完成后逐条回写待验证。任务文件：" + name))
 	script := "$ErrorActionPreference='Stop'; $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encodedPrompt + "')); " + invocation
 	units := utf16.Encode([]rune(script))
 	raw := make([]byte, len(units)*2)

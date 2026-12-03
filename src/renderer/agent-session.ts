@@ -1,34 +1,39 @@
-import { activeAIExecution, type Item } from '../core/domain';
+import { activeAIExecution, scheduledBatch, type Item, type Project } from '../core/domain';
+
+export type AgentAssignment = { version: number; batchId: string };
 
 export type AgentSession = {
   runId: string;
   open: boolean;
-  items: string[];
-  versions: Record<string, number>;
+  assignments: Record<string, AgentAssignment>;
   agent: string;
   startedAt: number;
   needsInput?: boolean;
   done?: boolean;
 };
 
-// A rejected or edited requirement belongs to a new round, even if the old TUI stays open.
-export function sessionOwnsItem(item: Item, session?: AgentSession) {
-  return !!session && !session.done && session.items.includes(item.id)
-    && session.versions[item.id] === item.version && !item.archived && item.status !== 'archived';
+function matchesAssignment(item: Item, session: AgentSession, project?: Project) {
+  const assignment = session.assignments[item.id];
+  if (!assignment || item.archived || assignment.version !== item.version) return false;
+  if (item.status === 'pending_verification') return true;
+  return !!project && (item.status === 'ready' || item.status === 'in_progress')
+    && (item.executor || 'ai') === 'ai' && scheduledBatch(project, item)?.id === assignment.batchId;
 }
 
-export function itemExecuting(item: Item, session?: AgentSession) {
+export function sessionOwnsItem(item: Item, session?: AgentSession, project?: Project) {
+  return !!session && !session.done && matchesAssignment(item, session, project);
+}
+
+export function itemExecuting(item: Item, session?: AgentSession, project?: Project) {
   return !item.archived && item.status !== 'archived' && item.status !== 'pending_verification'
-    && (!!activeAIExecution(item) || sessionOwnsItem(item, session));
+    && (!!activeAIExecution(item) || sessionOwnsItem(item, session, project));
 }
 
 // REQ-248：同一会话中已有需求转入待验证、但仍有需求停留在执行中时，返回仍需推动的需求。
-export function stalledSessionItems(items: Item[], session?: AgentSession) {
-  if (!session) return { finished: [] as Item[], stalled: [] as Item[] };
-  const owned = items.filter(i => session.items.includes(i.id) && session.versions[i.id] === i.version && !i.archived);
+export function stalledSessionItems(project: Project, session: AgentSession) {
+  const owned = project.items.filter(i => matchesAssignment(i, session, project));
   const finished = owned.filter(i => i.status === 'pending_verification');
-  const stalled = owned.filter(i => i.status !== 'pending_verification' && i.status !== 'archived'
-    && (!!activeAIExecution(i) || (!session.done && sessionOwnsItem(i, session))));
+  const stalled = owned.filter(i => i.status !== 'pending_verification' && (!session.done || !!activeAIExecution(i)));
   return { finished, stalled };
 }
 

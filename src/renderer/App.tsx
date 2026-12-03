@@ -859,10 +859,14 @@ export default function App() {
       setAgentSessions(sessions => {
         const previous = sessions[projectId];
         const ids = result.items || items.map(item => item.id);
-        const versions = Object.fromEntries(ids.map(id => [id,
-          previous?.runId === result.runId && previous.versions[id] !== undefined
-            ? previous.versions[id] : p.items.find(item => item.id === id)!.version]));
-        return { ...sessions, [projectId]: { runId: result.runId!, open: true, items: ids, versions, agent: actual, startedAt: previous?.runId === result.runId ? previous.startedAt : Date.now() } };
+        const assignments = result.assignments || Object.fromEntries(p.items.flatMap(item => {
+          if (!ids.includes(item.id)) return [];
+          const saved = previous?.runId === result.runId ? previous?.assignments[item.id] : undefined;
+          if (saved) return [[item.id, saved]];
+          const batch = scheduledBatch(p, item);
+          return batch ? [[item.id, { version: item.version, batchId: batch.id }]] : [];
+        }));
+        return { ...sessions, [projectId]: { runId: result.runId!, open: true, assignments, agent: actual, startedAt: previous?.runId === result.runId ? previous.startedAt : Date.now() } };
       });
       setTerminalTabs(tabs => ({ ...tabs, [projectId]: 'agent' }));
       setChatTerminalViews(views => views[projectId] === 'chat' ? { ...views, [projectId]: 'docked' } : views);
@@ -926,18 +930,18 @@ export default function App() {
   // 执行中的需求也可参与生成：前一轮未完成时可与新需求累积生成，或单独生成
   // REQ-205：指派的交互终端会话同样视为执行中；插件领取后由 aiExecution 记录呈现
   const agentSession = agentSessions[p?.id || ''];
-  const executing = (i: Item) => itemExecuting(i, agentSession);
+  const executing = (i: Item) => itemExecuting(i, agentSession, p);
   const [diffOpen, setDiffOpen] = useState(false);
   const [executionView, setExecutionView] = useState<'executing' | 'pending'>('executing');
   const globalPending = useMemo(() => (data?.projects || []).flatMap(project => project.items.filter(i => !i.archived && i.status === 'pending_verification').map(item => ({ project, item }))), [data]);
-  const globalExecuting = useMemo(() => (data?.projects || []).flatMap(project => project.items.filter(i => itemExecuting(i, agentSessions[project.id])).map(item => ({ project, item }))), [data, agentSessions]);
+  const globalExecuting = useMemo(() => (data?.projects || []).flatMap(project => project.items.filter(i => itemExecuting(i, agentSessions[project.id], project)).map(item => ({ project, item }))), [data, agentSessions]);
   const eligible = (i: Item) => !i.archived && !executing(i) && (i.status === 'ready' || i.status === 'in_progress');
   const bulkEligible = (i: Item) => eligible(i) && !i.deferred;
   const actionEligible = (i: Item) => tab === 'generate' ? allInProgress.some(x => x.id === i.id) : tab === 'executing' ? !!activeAIExecution(i) : bulkEligible(i);
   const picked = selected.map((id) => p?.items.find((i) => i.id === id)).filter((i): i is Item => !!i && eligible(i));
   // 「提交验证」页顶部按钮：把待执行与执行中的全部需求合成一条 Prompt
-  const executingItems = useMemo(() => (p?.items || []).filter(i => itemExecuting(i, agentSession)), [p, agentSession]);
-  const allInProgress = useMemo(() => (p?.items || []).filter((i) => !i.archived && !itemExecuting(i, agentSession) && (i.status === 'in_progress' || (i.status === 'ready' && !!p && scheduledIds.has(i.id)))), [p, agentSession, scheduledIds]);
+  const executingItems = useMemo(() => (p?.items || []).filter(i => itemExecuting(i, agentSession, p)), [p, agentSession]);
+  const allInProgress = useMemo(() => (p?.items || []).filter((i) => !i.archived && !itemExecuting(i, agentSession, p) && (i.status === 'in_progress' || (i.status === 'ready' && !!p && scheduledIds.has(i.id)))), [p, agentSession, scheduledIds]);
   // 待验证需求（REQ-090 / REQ-390）：存在时点击「发布」先弹确认浮层；当前待验证需求均已发布成功过则显示「重新发布」
   const pendingVerifyItems = useMemo(() => (p?.items || []).filter((i) => !i.archived && i.status === 'pending_verification'), [p]);
   const pendingVerifyPublished = useMemo(() => pendingVerificationPublished(p), [p]);
@@ -975,10 +979,10 @@ export default function App() {
     for (const [projectId, session] of Object.entries(agentSessions)) {
       if (session.done || agentClosedRef.current.has(session.runId)) continue;
       const project = data.projects.find(project => project.id === projectId);
-      if (project?.items.some(i => sessionOwnsItem(i, session))) continue;
+      if (project?.items.some(i => sessionOwnsItem(i, session, project))) continue;
       agentClosedRef.current.add(session.runId);
       void bridge.stopAgent?.(session.runId).catch(() => { /* 会话可能已结束 */ });
-      notify('本次指派需求已归档、移除或进入新版本，' + agentName(session.agent) + ' 终端保留执行输出');
+      notify('本次指派已结束，' + agentName(session.agent) + ' 终端保留执行输出');
     }
   }, [data, agentSessions]);
   // REQ-243：进入本地项目即在项目目录默认启动一个 PowerShell 会话，无需手动点击；退出后不自动重启。
@@ -1001,7 +1005,7 @@ export default function App() {
     for (const [projectId, session] of Object.entries(agentSessions)) {
       const project = data.projects.find(project => project.id === projectId);
       if (!project) continue;
-      const { finished, stalled } = stalledSessionItems(project.items, session);
+      const { finished, stalled } = stalledSessionItems(project, session);
       if (!stalled.length) continue;
       if (!session.done) {
         const key = session.runId + ':' + finished.map(i => i.id).sort().join(',');
@@ -1052,7 +1056,7 @@ export default function App() {
   const viewingHistory = tab === 'archived' && archiveView === 'batches';
   const visible = (p?.items || []).filter((i) =>
     (tab === 'executing' ? executing(i) : tab === 'archived' ? !!i.archived
-      : !i.archived && (tab === 'feature' ? i.status === 'ready' && !scheduledIds.has(i.id) : tab === 'generate' ? inProgressIds.has(i.id) : i.status === tab))
+      : !i.archived && (tab === 'feature' ? i.status === 'ready' && !executing(i) && !scheduledIds.has(i.id) : tab === 'generate' ? inProgressIds.has(i.id) : i.status === tab))
     && (tab !== 'generate' || matchesSchedule(i.scheduledDate, scheduleMode, scheduleDate))
     && (typeFilter === 'all' || i.type === typeFilter)
     && [i.title, i.number, i.body].join(' ').toLowerCase().includes(query.toLowerCase()));
@@ -1143,7 +1147,7 @@ export default function App() {
     }
     for (const old of batch?.items || []) {
       const current = p.items.find(i => i.id === old.id);
-      if (current && !seen.has(current.id) && !current.archived && !itemExecuting(current, agentSession) && (current.status === 'ready' || current.status === 'in_progress')) {
+      if (current && !seen.has(current.id) && !current.archived && !executing(current) && (current.status === 'ready' || current.status === 'in_progress')) {
         seen.add(current.id);
         list.push(current);
       }
@@ -1667,7 +1671,7 @@ export default function App() {
               {!!i.attachments?.length && <p className="muted">参考图片 · {i.attachments.map(a => a.label).join('、')}</p>}
               {unresolvedFailures(i).length > 0 && <div className="failure-content" tabIndex={0} role="region" aria-label="未通过的问题"><strong>未通过的问题</strong>{unresolvedFailures(i).map((f, n) => <p key={n}>{f.note}</p>)}</div>}
               <div className="criteria" tabIndex={0} role="region" aria-label="验收条件">{i.criteria.length ? i.criteria.map((c, n) => <p key={n}><Check size={13} /><span>{c}</span></p>) : <p>按需求说明确认结果即可。</p>}</div>
-              <ExecutionInfo item={i} session={session} now={executionClock} />
+              <ExecutionInfo item={i} session={session} project={project} now={executionClock} />
               <div className="next-step">{activeAIExecution(i) ? '任务已被独占领取；AI 完成后会进入待验证。中断后可手动释放任务。' : '已在交互终端执行；可进入项目在终端输入沟通，完成后自动转入待验证。'}</div>
               <div className="card-actions"><button className="btn" onClick={() => { switchProject(project.id); setTabState('executing'); }}>进入项目</button></div>
             </div></article>;
@@ -1794,7 +1798,7 @@ export default function App() {
                   {v === 'executing' && agentSession?.needsInput && !agentSession.done && <i className="navtab-alert" role="img" aria-label="Agent 终端等待输入，请处理交互" />}
                   <span>{v === 'executing' ? executingItems.length : v === 'generate' ? allInProgress.length
                     : p!.items.filter((i) =>
-                      v === 'archived' ? !!i.archived : !i.archived && (v === 'feature' ? i.status === 'ready' && !activeAIExecution(i) && !scheduledIds.has(i.id) : i.status === v)).length}</span>
+                      v === 'archived' ? !!i.archived : !i.archived && (v === 'feature' ? i.status === 'ready' && !executing(i) && !scheduledIds.has(i.id) : i.status === v)).length}</span>
                 </button>
               ))}
             </div>
@@ -1939,7 +1943,7 @@ export default function App() {
                       </div>
                       {i.status === 'pending_verification' && i.completionNote && i.completionNoteVersion === i.version && <div className="completion-note"><strong>开发完成说明</strong><p tabIndex={0} role="region" aria-label="开发完成说明">{i.completionNote}</p></div>}
                       {i.status === 'pending_verification' && <VerificationVersions item={i} />}
-                      <ExecutionInfo item={i} session={agentSession} now={executionClock} />
+                      <ExecutionInfo item={i} session={agentSession} project={p} now={executionClock} />
                       <div className="next-step">
                         {activeAIExecution(i) ? '任务已被独占领取；AI 完成后会进入待验证。中断后可手动释放任务。'
                           : executing(i) ? '已在 ' + agentName(agentSession!.agent) + ' 交互终端执行；可直接在终端输入沟通，完成后自动转入待验证，终端可继续对话至需求归档。'
@@ -2710,11 +2714,11 @@ export default function App() {
   );
 }
 
-function ExecutionInfo({ item: i, session, now }: { item: Item; session?: AgentSession; now: number }) {
+function ExecutionInfo({ item: i, session, project, now }: { item: Item; session?: AgentSession; project?: Project; now: number }) {
   return <> {i.aiExecution && <div className="execution-info">
     <strong>{clientLabels[i.aiExecution.client]} {activeAIExecution(i) ? '正在执行' : i.aiExecution.outcome === 'completed' ? '执行完成' : '任务已释放'}</strong>
     <span>开始 {new Date(i.aiExecution.startedAt).toLocaleString('zh-CN')}</span>
     <span>{activeAIExecution(i) ? '已执行 ' + executionDuration(i.aiExecution.startedAt, now) : '用时 ' + executionDuration(i.aiExecution.startedAt, Date.parse(i.aiExecution.endedAt || i.aiExecution.startedAt))}</span>
   </div>}
-  {!activeAIExecution(i) && session && sessionOwnsItem(i, session) && <div className="execution-info"><strong>{agentName(session.agent)} 终端执行中{session.needsInput ? ' · 可能等待输入' : ''}</strong><span>开始 {new Date(session.startedAt).toLocaleString('zh-CN')}</span><span>已执行 {executionDuration(new Date(session.startedAt).toISOString(), now)}</span></div>}</>;
+  {!activeAIExecution(i) && session && sessionOwnsItem(i, session, project) && <div className="execution-info"><strong>{agentName(session.agent)} 终端执行中{session.needsInput ? ' · 可能等待输入' : ''}</strong><span>开始 {new Date(session.startedAt).toLocaleString('zh-CN')}</span><span>已执行 {executionDuration(new Date(session.startedAt).toISOString(), now)}</span></div>}</>;
 }
