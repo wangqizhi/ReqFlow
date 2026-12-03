@@ -390,7 +390,7 @@ func TestCompletionAutomaticallyRecordsVersion(t *testing.T) {
 			r := coreTestGet(t, b.Workspace)
 			pid := coreMap(coreList(coreMap(r["state"])["projects"])[0])["id"]
 			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"version":"7.8.9"}`), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte("7.8.9\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := b.Workspace.Mutate(map[string]any{"op": "projectDir", "project": pid, "dir": dir}, nil); err != nil {

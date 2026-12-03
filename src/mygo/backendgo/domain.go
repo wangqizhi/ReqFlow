@@ -692,7 +692,7 @@ func projectContentToken(p map[string]any) string {
 	return coreHash(coreCanonicalJSON(m))
 }
 func MutationProjectIDs(a map[string]any) []string {
-	if !coreIn(coreString(a["op"]), "deleteProject", "projectFolder", "projectDescription", "projectRemote", "projectDir", "projectSync", "guidance", "projectRuntime", "verifySource", "publishScript", "baselineTemplate", "assign", "deferItem", "item", "aiItems", "aiCandidateSubmit", "deleteItem", "moveItem", "generate", "submit", "cancel", "ready", "complete", "executionClaim", "executionRelease", "completionNote", "verificationVersion", "revert", "verify", "regress", "archive", "gitCommitted", "requirementDraft") {
+	if !coreIn(coreString(a["op"]), "deleteProject", "projectFolder", "projectDescription", "projectRemote", "projectDir", "projectSync", "guidance", "projectRuntime", "verifySource", "publishScript", "baselineTemplate", "assign", "deferItem", "item", "aiItems", "aiCandidateSubmit", "deleteItem", "moveItem", "generate", "submit", "cancel", "ready", "complete", "executionClaim", "executionRelease", "completionNote", "verificationVersion", "revert", "verify", "regress", "archive", "gitCommitted", "published", "requirementDraft") {
 		return nil
 	}
 	id, ok := a["project"].(string)
@@ -1404,6 +1404,19 @@ func coreApplyOperation(s, a map[string]any) error {
 					i["gitCommittedVersion"] = version
 				}
 				i["gitCommitHash"] = coreString(a["hash"])
+			}
+		}
+		return nil
+	case "published":
+		for _, v := range coreList(a["items"]) {
+			snap := coreMap(v)
+			i := coreFind(items, snap["id"])
+			version := coreNum(snap["version"])
+			if i != nil && coreSafeInt(snap["version"]) && version > 0 && version <= coreNum(i["version"]) {
+				if version > coreNum(i["publishedVersion"]) {
+					i["publishedVersion"] = version
+				}
+				i["publishedAt"] = now
 			}
 		}
 		return nil

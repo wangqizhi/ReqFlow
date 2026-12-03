@@ -15,7 +15,8 @@ func TestReadProjectVersions(t *testing.T) {
 		name, file, body, source, version string
 		components                        map[string]any
 	}{
-		{"default package", "package.json", `{"version":"1.0.0"}`, "", "1.0.0", nil},
+		{"default VERSION", "VERSION", "\ufeff2.0.0\n", "", "2.0.0", nil},
+		{"explicit package", "package.json", `{"version":"1.0.0"}`, "package.json", "1.0.0", nil},
 		{"plain text", "VERSION", "\ufeff2.0.0\n", "VERSION", "2.0.0", nil},
 		{"manifest", "release.json", manifest, "release.json", "3.0.0", map[string]any{"frontend": "1.2.3", "backend": "2.3.4"}},
 		{"components only", "release.json", `{"components":{"frontend":"1.2.3"}}`, "release.json", "", map[string]any{"frontend": "1.2.3"}},

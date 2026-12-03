@@ -327,6 +327,66 @@ func TestDesktopPublishStreamingRedactionAndNodeDependency(t *testing.T) {
 		t.Fatal("project Node requirement missing")
 	}
 }
+
+func TestPublishRecordsPendingVerificationItems(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows powershell fixture")
+	}
+	b := NewBackend(t.TempDir(), t.TempDir(), "2.0.0")
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "scripts"), 0700)
+	os.WriteFile(filepath.Join(root, "scripts", "publish-ok.ps1"), []byte("Write-Output 'ok'; exit 0"), 0600)
+	os.WriteFile(filepath.Join(root, "scripts", "publish-fail.ps1"), []byte("Write-Output 'boom'; exit 1"), 0600)
+	r, err := b.Workspace.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := coreString(coreMap(coreList(coreMap(r["state"])["projects"])[0])["id"])
+	if _, err := b.Workspace.Mutate(map[string]any{"op": "projectDir", "project": pid, "dir": root}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, err = b.Workspace.Mutate(map[string]any{"op": "item", "project": pid, "body": "publish status"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := coreFind(coreList(coreMap(r["state"])["projects"]), pid)
+	itemID := coreString(coreMap(coreList(p["items"])[0])["id"])
+	if _, err := b.Workspace.Mutate(map[string]any{"op": "generate", "project": pid, "ids": []any{itemID}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Workspace.Mutate(map[string]any{"op": "complete", "project": pid, "id": itemID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Failed publish must not mark the item as published.
+	failRes, err := b.Invoke(context.Background(), "publish:run", []any{root, "scripts/publish-fail.ps1", "", pid, []any{map[string]any{"id": itemID, "version": 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desktopMap(failRes)["ok"] == true {
+		t.Fatal("expected failed publish")
+	}
+	r, _ = b.Workspace.Get()
+	item := coreFind(coreList(coreFind(coreList(coreMap(r["state"])["projects"]), pid)["items"]), itemID)
+	if coreNum(item["publishedVersion"]) != 0 {
+		t.Fatalf("failed publish recorded publishedVersion=%v", item["publishedVersion"])
+	}
+	// Successful publish marks the snapshotted item version as published.
+	desktopTestCall(t, b, "publish:run", root, "scripts/publish-ok.ps1", "", pid, []any{map[string]any{"id": itemID, "version": 1}})
+	r, _ = b.Workspace.Get()
+	item = coreFind(coreList(coreFind(coreList(coreMap(r["state"])["projects"]), pid)["items"]), itemID)
+	if coreNum(item["publishedVersion"]) != 1 || coreString(item["publishedAt"]) == "" {
+		t.Fatalf("successful publish did not record published state: %v", item)
+	}
+	// Verification failure bumps item.version to 2, which is greater than publishedVersion (1).
+	if _, err := b.Workspace.Mutate(map[string]any{"op": "verify", "project": pid, "id": itemID, "pass": false, "note": "retry"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, _ = b.Workspace.Get()
+	item = coreFind(coreList(coreFind(coreList(coreMap(r["state"])["projects"]), pid)["items"]), itemID)
+	if coreNum(item["version"]) != 2 || coreNum(item["publishedVersion"]) != 1 {
+		t.Fatalf("unexpected version/publishedVersion after verify fail: %v", item)
+	}
+}
 func TestDesktopArchiveDurabilityAndInFlightReferences(t *testing.T) {
 	b := NewBackend(t.TempDir(), t.TempDir(), "2.0.0")
 	r, e := b.Workspace.Get()

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  activeAIExecution, compareArchivedItems, scheduledBatch, unresolvedFailures,
+  activeAIExecution, compareArchivedItems, pendingVerificationPublished, scheduledBatch, unresolvedFailures,
   type Item, type Project
 } from '../core/domain';
 import { localDate } from '../core/dates';
@@ -52,6 +52,15 @@ function archivedDate(item: Item) {
   return time && Number.isFinite(Date.parse(time)) ? localDate(new Date(time)) : '';
 }
 
+function defaultOpenStage(project: Project, agentSession?: AgentSession): StageKey {
+  const items = project.items || [];
+  const scheduled = new Set(items.filter(item => scheduledBatch(project, item)).map(item => item.id));
+  if (items.some(item => !item.archived && !itemExecuting(item, agentSession) && item.status === 'ready' && !scheduled.has(item.id))) return 'pool';
+  if (items.some(item => !item.archived && (itemExecuting(item, agentSession) || item.status === 'in_progress' || (item.status === 'ready' && scheduled.has(item.id))))) return 'schedule';
+  if (items.some(item => !item.archived && item.status === 'pending_verification')) return 'verify';
+  return 'pool';
+}
+
 export function ChatFlowPanel({
   project, agentSession, busy, highlightItemId, onClearHighlight,
   onOpenProjectSettings, onOpenDetail, onOpenEditModal, onScheduleItems,
@@ -59,17 +68,18 @@ export function ChatFlowPanel({
   onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
   const [query, setQuery] = useState('');
-  const [openStage, setOpenStage] = useState<StageKey | 'all' | null>('all');
+  const [openStage, setOpenStage] = useState<StageKey | null>(() => defaultOpenStage(project, agentSession));
   const [archivedLimit, setArchivedLimit] = useState(12);
   const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([]);
   const lastSelectedRef = useRef<string>('');
 
   useEffect(() => {
     setQuery('');
-    setOpenStage('all');
+    setOpenStage(defaultOpenStage(project, agentSession));
     setArchivedLimit(12);
     setSelectedPoolIds([]);
     lastSelectedRef.current = '';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
 
   const scheduledIds = useMemo(
@@ -189,7 +199,7 @@ export function ChatFlowPanel({
     const ok = await onScheduleItems(valid);
     if (ok !== false) {
       setSelectedPoolIds([]);
-      if (openStage !== 'all') setOpenStage('schedule');
+      setOpenStage('schedule');
       if (skipped > 0) notify(`已排期 ${valid.length} 条需求，跳过 ${skipped} 条状态已变化的需求`);
     }
   }
@@ -226,11 +236,12 @@ export function ChatFlowPanel({
       <div className="chat-flow-stages">
         {STAGE_META.map(({ key, title, emptyHint }) => {
           const list = stages[key];
-          const isCollapsed = openStage !== 'all' && openStage !== key;
+          const isCollapsed = openStage !== key;
           const shown = key === 'archived' ? list.slice(0, archivedLimit) : list;
           const isEmpty = list.length === 0;
           const executing = key === 'schedule' ? list.filter(item => itemExecuting(item, agentSession)).length : 0;
           const waiting = list.length - executing;
+          const verifyPublished = key === 'verify' && pendingVerificationPublished(project);
           return (
             <section
               key={key}
@@ -313,20 +324,22 @@ export function ChatFlowPanel({
                     </button>
                   </div>
                 )}
-                {key === 'verify' && (
+                {key === 'verify' && (!!publishing || (!!publishScript && !!project.dir)) && (
                   <button
                     type="button"
                     className="btn sm chat-flow-stage-btn chat-flow-publish-btn"
                     disabled={!!publishing && !!publishStopping}
                     title={publishing
                       ? '中断本次发布及发布脚本的子进程'
-                      : publishScript && project.dir
-                        ? (list.length > 0 ? `有 ${list.length} 条需求待验证，点击发布时先确认` : `运行发布脚本：${publishScript}`)
-                        : '配置或运行项目发布脚本'}
+                      : verifyPublished
+                        ? `当前待验证需求均已发布成功，点击重新发布（${publishScript}）`
+                        : list.length > 0
+                          ? `有 ${list.length} 条需求待验证，点击发布时先确认`
+                          : `运行发布脚本：${publishScript}`}
                     onClick={onPublish}
                   >
                     <Rocket size={12} />
-                    {publishing ? (publishStopping ? '中断中…' : '中断发布') : '发布'}
+                    {publishing ? (publishStopping ? '中断中…' : '中断发布') : verifyPublished ? '重新发布' : '发布'}
                   </button>
                 )}
               </header>
@@ -349,7 +362,7 @@ export function ChatFlowPanel({
                         const failures = unresolvedFailures(item);
                         const highlighted = highlightItemId === item.id;
                         const isSelected = key === 'pool' && selectedPoolIds.includes(item.id);
-                        const canEdit = !item.archived && !isExec;
+                        const canEdit = !item.archived && !isExec && key !== 'verify';
 
                         return (
                           <article

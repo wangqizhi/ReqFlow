@@ -5,7 +5,7 @@ import { VerificationVersions } from './verification-versions';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DEFAULT_BASELINE_TEMPLATE, DEFAULT_DELIVERY, DEFAULT_PUBLISH_TEMPLATE, DEFAULT_CONTEXT_RULES_LIMIT, MIN_CONTEXT_RULES_LIMIT, MAX_CONTEXT_RULES_LIMIT, buildPrompt, requirementSettings, unresolvedFailures, pendingCommitItems, compareArchivedItems, mutationProjectIds, projectConcurrencyToken,
+  DEFAULT_BASELINE_TEMPLATE, DEFAULT_DELIVERY, DEFAULT_PUBLISH_TEMPLATE, DEFAULT_CONTEXT_RULES_LIMIT, MIN_CONTEXT_RULES_LIMIT, MAX_CONTEXT_RULES_LIMIT, buildPrompt, requirementSettings, unresolvedFailures, pendingCommitItems, pendingVerificationPublished, compareArchivedItems, mutationProjectIds, projectConcurrencyToken,
   scheduledBatch, activeAIExecution, type CustomPromptTemplate, type Item, type Project, type Workspace
 } from '../core/domain';
 import { bridge, type PublishSession, type ServerAgentEntry } from './api';
@@ -232,6 +232,7 @@ export default function App() {
   const [aiPoolTarget, setAIPoolTarget] = useState<string>();
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
   const [publishScript, setPublishScript] = useState(''); // 发布脚本相对路径（REQ-070），空串表示未检测到
+  const publishDetectKeyRef = useRef('');
   const [contextWizard, setContextWizard] = useState(false);
   const [contextFeature, setContextFeature] = useState('');
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -629,22 +630,27 @@ export default function App() {
     setBodyOverflows(!!el && el.scrollHeight > el.clientHeight + 1);
   }, [modal, form.body]);
 
-  // 发布脚本检测（REQ-070）：检测到 scripts/ 或项目根目录下的 publish 脚本时，「浏览项目」旁显示「发布」按钮，
-  // 菜单不再显示「发布功能需求」。脚本常由 AI 在应用外创建，窗口重获焦点或关闭文件浏览器时重查。
+  // 发布脚本检测（REQ-070 / REQ-393）：检测到 scripts/ 或项目根目录下的 publish 脚本时显示「发布」按钮，
+  // 切换项目或发布配置期间先清空旧脚本，识别完成前不提前露出按钮。脚本常由 AI 在应用外创建，窗口重获焦点或关闭文件浏览器时重查。
   useEffect(() => {
     let cancelled = false;
-    const detect = async () => {
+    const detectKey = `${p?.id || ''}|${p?.dir || ''}|${p?.publishScript ?? '__auto__'}`;
+    const targetChanged = publishDetectKeyRef.current !== detectKey;
+    publishDetectKeyRef.current = detectKey;
+    const detect = async (reset = false) => {
       if (isSSH(p?.dir)) { setPublishScript(''); return; }
       if (p?.publishScript !== undefined) { setPublishScript(p.publishScript); return; }
       if (!p?.dir || !bridge.detectPublish) { setPublishScript(''); return; }
+      if (reset) setPublishScript('');
       const r = await bridge.detectPublish(p.dir);
       if (!cancelled && r.ok) setPublishScript(r.script || '');
     };
-    void detect();
-    window.addEventListener('focus', detect);
-    return () => { cancelled = true; window.removeEventListener('focus', detect); };
+    void detect(targetChanged);
+    const onFocus = () => { void detect(false); };
+    window.addEventListener('focus', onFocus);
+    return () => { cancelled = true; window.removeEventListener('focus', onFocus); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p?.dir, p?.publishScript, browserOpen]);
+  }, [p?.id, p?.dir, p?.publishScript, browserOpen]);
 
   // REQ-070：Esc 关闭发布输出弹窗
   useEffect(() => {
@@ -809,6 +815,7 @@ export default function App() {
         update({ step });
       }, terminalRunId);
       update({ result: { ok: !!r.ok, output: r.output || '', error: r.error } });
+      if (r.warning) notify(r.warning, 'err');
       // REQ-110：整个发布流程结束时上报，窗口不在最前端时由主进程弹系统通知
       void bridge.publishNotice?.({ ok: !!r.ok, project: project.name, detail: r.ok ? '发布脚本已执行完毕，产物位置见应用内发布输出。' : r.error || '发布脚本执行失败' });
     } catch (e: any) {
@@ -931,8 +938,9 @@ export default function App() {
   // 「提交验证」页顶部按钮：把待执行与执行中的全部需求合成一条 Prompt
   const executingItems = useMemo(() => (p?.items || []).filter(i => itemExecuting(i, agentSession)), [p, agentSession]);
   const allInProgress = useMemo(() => (p?.items || []).filter((i) => !i.archived && !itemExecuting(i, agentSession) && (i.status === 'in_progress' || (i.status === 'ready' && !!p && scheduledIds.has(i.id)))), [p, agentSession, scheduledIds]);
-  // 待验证需求（REQ-090）：存在时点击「发布」先弹确认浮层，提示先完成验证
+  // 待验证需求（REQ-090 / REQ-390）：存在时点击「发布」先弹确认浮层；当前待验证需求均已发布成功过则显示「重新发布」
   const pendingVerifyItems = useMemo(() => (p?.items || []).filter((i) => !i.archived && i.status === 'pending_verification'), [p]);
+  const pendingVerifyPublished = useMemo(() => pendingVerificationPublished(p), [p]);
   const inProgressIds = useMemo(() => new Set(allInProgress.map(i => i.id)), [allInProgress]);
   const inProgress = useMemo(() => allInProgress.filter(i => matchesSchedule(i.scheduledDate, scheduleMode, scheduleDate)
     && (typeFilter === 'all' || i.type === typeFilter)
@@ -1418,7 +1426,7 @@ export default function App() {
     setGuideSaveMessage('');
     setGuide(p.guidance); setDelivery(p.deliveryGuidance);
     setRulesLimit(p.contextRulesLimit || DEFAULT_CONTEXT_RULES_LIMIT);
-    setTerminalCli(p.terminalCli || 'codex'); setTerminalFullAccess(p.terminalFullAccess !== false); setVersionFile(p.versionFile || '');
+    setTerminalCli(p.terminalCli || 'codex'); setTerminalFullAccess(p.terminalFullAccess !== false); setVersionFile(p.versionFile || 'VERSION');
     setVerifyKind(p.verifySource?.kind || 'none'); setVerifyValue(p.verifySource?.value || '');
     setPublishMode(p.publishScript === undefined ? 'auto' : p.publishScript ? 'script' : 'none'); setPublishPath(p.publishScript || '');
     setBaselineTpl(p.baselineTemplate || '');
@@ -1526,13 +1534,13 @@ export default function App() {
         }}><Folder size={15} />浏览项目</button>
         <button type="button" disabled={!menuProject.verifySource || !bridge.openVerifySource} onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'run' }); }}><Play size={15} />运行</button>
         <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || menuProject.publishScript === '' || !bridge.runPublish || !!publishStates[menuProject.id]?.running}
-          onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'publish' }); }}><Rocket size={15} />发布</button>
+          onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'publish' }); }}><Rocket size={15} />{pendingVerificationPublished(menuProject) ? '重新发布' : '发布'}</button>
         <button type="button" className="remove-project" disabled={busy || data.projects.length <= 1} onClick={() => { setProjectMenu(null); setDeleting(menuProject); setModal('deleteProject'); }}><Trash size={15} />删除</button>
       </div>}
-      {projectCommand && commandProject && <div className="overlay" role="dialog" aria-modal="true" aria-label={`确认${projectCommandNames[projectCommand.action]}`}
+      {projectCommand && commandProject && <div className="overlay" role="dialog" aria-modal="true" aria-label={`确认${projectCommand.action === 'publish' && pendingVerificationPublished(commandProject) ? '重新发布' : projectCommandNames[projectCommand.action]}`}
         onClick={event => { if (event.target === event.currentTarget && !projectCommandBusy) setProjectCommand(null); }}>
         <div className="dialog assign-picker-dialog">
-          <div className="dialog-head"><h3>{projectCommandNames[projectCommand.action]}「{commandProject.name}」</h3></div>
+          <div className="dialog-head"><h3>{projectCommand.action === 'publish' && pendingVerificationPublished(commandProject) ? '重新发布' : projectCommandNames[projectCommand.action]}「{commandProject.name}」</h3></div>
           <p className="detail-body">{projectCommand.action === 'cli' ? '将按项目设置启动默认 CLI。' : projectCommand.action === 'run'
             ? `将运行验证源 ${commandProject.verifySource?.value || ''}。`
             : `将运行项目的发布脚本。当前有 ${commandProject.items.filter(item => item.status === 'pending_verification').length} 条待验证需求。`}</p>
@@ -1728,8 +1736,8 @@ export default function App() {
             {!!publishScript && p?.dir && (
               <button className="btn accent" disabled={publishing && (!terminalSession?.canStop || terminalSession.stopping)}
                 onClick={() => { if (publishing) void stopPublish(); else if (pendingVerifyItems.length) setPublishConfirm(true); else void runPublish(); }}
-                title={publishing ? '中断本次发布及发布脚本的子进程' : pendingVerifyItems.length ? `有 ${pendingVerifyItems.length} 条需求待验证，点击发布时先确认` : '运行发布脚本：' + publishScript}>
-                <Rocket size={16} />{publishing ? terminalSession?.stopping ? '正在中断…' : '中断发布' : '发布'}
+                title={publishing ? '中断本次发布及发布脚本的子进程' : pendingVerifyPublished ? `当前 ${pendingVerifyItems.length} 条待验证需求均已发布成功，点击重新发布` : pendingVerifyItems.length ? `有 ${pendingVerifyItems.length} 条需求待验证，点击发布时先确认` : '运行发布脚本：' + publishScript}>
+                <Rocket size={16} />{publishing ? terminalSession?.stopping ? '正在中断…' : '中断发布' : pendingVerifyPublished ? '重新发布' : '发布'}
               </button>
             )}
             {terminalDetached && <button className="btn" onClick={() => void detachTerminal().catch(e => notify(e.message, 'err'))}>终端</button>}
@@ -1764,7 +1772,7 @@ export default function App() {
             setGuideSaveMessage('');
             setGuide(p!.guidance); setDelivery(p!.deliveryGuidance);
             setRulesLimit(p!.contextRulesLimit || DEFAULT_CONTEXT_RULES_LIMIT);
-            setTerminalCli(p!.terminalCli || 'codex'); setTerminalFullAccess(p!.terminalFullAccess !== false); setVersionFile(p!.versionFile || '');
+            setTerminalCli(p!.terminalCli || 'codex'); setTerminalFullAccess(p!.terminalFullAccess !== false); setVersionFile(p!.versionFile || 'VERSION');
             setVerifyKind(p!.verifySource?.kind || 'none'); setVerifyValue(p!.verifySource?.value || '');
             setPublishMode(p!.publishScript === undefined ? 'auto' : p!.publishScript ? 'script' : 'none'); setPublishPath(p!.publishScript || '');
             setBaselineTpl(p!.baselineTemplate || '');
@@ -2213,15 +2221,15 @@ export default function App() {
           <div className="dialog">
             <div className="dialog-head">
               <div>
-                <h3>还有未验证的功能</h3>
-                <p>当前项目有 {pendingVerifyItems.length} 条需求处于待验证，发布前建议先完成验证。</p>
+                <h3>{pendingVerifyPublished ? '确认重新发布' : '还有未验证的功能'}</h3>
+                <p>{pendingVerifyPublished ? `当前项目有 ${pendingVerifyItems.length} 条待验证需求均已发布成功，确认是否重新发布。` : `当前项目有 ${pendingVerifyItems.length} 条需求处于待验证，发布前建议先完成验证。`}</p>
               </div>
               <button className="icon-btn" aria-label="关闭确认框" onClick={() => setPublishConfirm(false)}><X size={18} /></button>
             </div>
             <p className="detail-body">{pendingVerifyItems.map((i) => (i.title ? `${i.number} · ${i.title}` : i.number)).join('、')}</p>
             <div className="settings-actions">
               <button className="btn" onClick={() => setPublishConfirm(false)}>取消</button>
-              <button className="btn" disabled={publishing} onClick={() => void runPublish()}>仍要发布</button>
+              <button className="btn" disabled={publishing} onClick={() => void runPublish()}>{pendingVerifyPublished ? '重新发布' : '仍要发布'}</button>
               <button className="btn primary" onClick={() => { setPublishConfirm(false); if (mode !== 'CHAT') changeTab('pending_verification'); }}>去验证</button>
             </div>
           </div>
@@ -2433,8 +2441,8 @@ export default function App() {
                   {guideTab === 'run' && <>
  <div className="field"><span>项目终端 CLI</span><div className="segmented" role="group" aria-label="项目终端 CLI">{TERMINAL_CLIS.map(([id, label]) => <button type="button" key={id} aria-pressed={terminalCli === id} className={terminalCli === id ? 'on' : ''} onClick={() => setTerminalCli(id)}>{label}</button>)}</div></div>
  <label className="field inline"><input type="checkbox" checked={terminalFullAccess} onChange={e => setTerminalFullAccess(e.target.checked)} />完整控制权限启动</label>
- <label className="field">版本号定位文件<input value={versionFile} onChange={e => setVersionFile(e.target.value)} placeholder="如 VERSION、release-versions.json 或 release-versions.json#components.frontend" /></label>
- <p className="settings-hint">留空读取项目根 package.json；支持单行版本文本或 JSON 的 version。多组件清单的 components 可填版本字符串或含 version 的对象，待验证同时显示交付与组件版本。仅验证某组件可用 文件路径#components.frontend（也可指定 .version）；读取失败不使用 ReqFlow 版本。版本在完成需求时记录，修改配置不追溯更新旧需求。</p>
+ <label className="field">版本号定位文件<input value={versionFile} onChange={e => setVersionFile(e.target.value)} placeholder="默认 VERSION，也可填 package.json、release-versions.json 或 release-versions.json#components.frontend" /></label>
+ <p className="settings-hint">默认读取项目根 VERSION（留空也读取 VERSION），可按需修改为 package.json 等路径；支持单行版本文本或 JSON 的 version。多组件清单的 components 可填版本字符串或含 version 的对象，待验证同时显示交付与组件版本。仅验证某组件可用 文件路径#components.frontend（也可指定 .version）；读取失败不使用 ReqFlow 版本。版本在完成需求时记录，修改配置不追溯更新旧需求。</p>
                     <div className="field"><span>验证源</span>
                       <div className="segmented" role="group" aria-label="验证源类型">
                         {[['none', '不使用'], ['exe', '本地程序'], ['url', '网页地址']].map(([v, l]) => (
@@ -2520,7 +2528,9 @@ export default function App() {
                       const script = publishMode === 'auto' ? undefined : publishMode === 'none' ? '' : publishPath.trim().replaceAll('\\', '/');
                       const source = verifyKind === 'none' ? undefined : { kind: verifyKind, value: verifyValue.trim() };
                       const operations: any[] = [];
-                      if (terminalCli !== (current.terminalCli || 'codex') || terminalFullAccess !== (current.terminalFullAccess !== false) || versionFile.trim() !== (current.versionFile || '')) operations.push({ op: 'projectRuntime', cli: terminalCli, fullAccess: terminalFullAccess, versionFile });
+                      const nextVersionFile = versionFile.trim() || 'VERSION';
+                      const currentVersionFile = current.versionFile || 'VERSION';
+                      if (terminalCli !== (current.terminalCli || 'codex') || terminalFullAccess !== (current.terminalFullAccess !== false) || nextVersionFile !== currentVersionFile) operations.push({ op: 'projectRuntime', cli: terminalCli, fullAccess: terminalFullAccess, versionFile: nextVersionFile });
                       if (script !== current.publishScript) operations.push({ op: 'publishScript', script: script ?? null });
                       if (source?.kind !== current.verifySource?.kind || source?.value !== current.verifySource?.value) operations.push({ op: 'verifySource', source: source ?? null });
                       if (baselineTpl.trim() !== (current.baselineTemplate || '')) operations.push({ op: 'baselineTemplate', text: baselineTpl });

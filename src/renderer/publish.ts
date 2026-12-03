@@ -5,6 +5,9 @@ import type { ReqFlowBridge } from './api';
 export async function publishProject(project: Project, script: string, api: Pick<ReqFlowBridge, 'gitStatus' | 'gitStage' | 'optimizeCommitMessage' | 'gitCommit' | 'gitPush' | 'runPublish'>, progress: (text: string) => void, terminalRunId?: string) {
   if (!project.dir || !api.runPublish) throw Error('发布仅桌面版支持，请先关联项目目录');
   const root = project.dir;
+  const publishItems = (project.items || [])
+    .filter(i => !i.archived && i.status === 'pending_verification')
+    .map(i => ({ id: i.id, version: i.version }));
   progress('检查 Git 状态');
   const status = await api.gitStatus?.(root);
   if (!status?.ok) throw Error(status && !status.ok ? status.error : '无法检查 Git 状态');
@@ -27,5 +30,5 @@ export async function publishProject(project: Project, script: string, api: Pick
     if (!push?.ok) throw Error(push && !push.ok ? push.error : 'Push 失败');
   }
   progress('运行部署发布脚本');
-  return api.runPublish(root, script, terminalRunId);
+  return api.runPublish(root, script, terminalRunId, project.id, publishItems);
 }

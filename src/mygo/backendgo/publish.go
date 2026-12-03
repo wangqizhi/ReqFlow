@@ -353,6 +353,8 @@ func (b *Backend) desktopPublish(ctx context.Context, channel string, args []any
 	case "publish:prepare", "publish:run":
 		root, rel := desktopText(args, 0), desktopText(args, 1)
 		id := desktopText(args, 2)
+		projectID := desktopText(args, 3)
+		publishItems := desktopList(desktopArg(args, 4))
 		if id == "" && channel == "publish:run" {
 			id = coreUUID()
 		}
@@ -421,7 +423,15 @@ func (b *Backend) desktopPublish(ctx context.Context, channel string, args []any
 				return map[string]any{"ok": false, "error": e.Error(), "output": out}, nil
 			}
 			r.entry("complete", "发布成功", nil)
-			return desktopOK(map[string]any{"output": out}), nil
+			res := map[string]any{"output": out}
+			if projectID != "" && len(publishItems) > 0 && b.Workspace != nil {
+				if p, pe := b.desktopProject(projectID); pe == nil && desktopSamePath(root, desktopString(p["dir"])) {
+					if _, me := b.Workspace.Mutate(map[string]any{"op": "published", "project": projectID, "items": publishItems}, nil); me != nil {
+						res["warning"] = "发布已成功，但已发布标记保存失败：" + me.Error()
+					}
+				}
+			}
+			return desktopOK(res), nil
 		}
 		if rel == "" {
 			return result(errors.New("发布脚本路径无效"))

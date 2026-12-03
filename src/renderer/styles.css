@@ -162,21 +162,27 @@ pre { margin: 0; font-family: "Cascadia Code", Consolas, monospace; }
 
 /* ---------- 侧栏 ---------- */
 .side { background: var(--side-bg); color: var(--side-ink); display: flex; flex-direction: column; padding: 16px 12px; gap: 6px; overflow-y: auto; }
-.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; flex-shrink: 0; }
 .brand .mark { width: 36px; height: 36px; font-size: 19px; border-radius: 9px; }
 .brand > div { font-weight: 650; font-size: 16px; line-height: 1.15; }
 .brand small { display: block; font-weight: 400; font-size: 11px; color: var(--side-muted); }
 .side-label { padding: 12px 8px 4px; text-transform: uppercase; }
 .side-label-row { display: flex; align-items: center; justify-content: space-between; }
-.side-label-action { text-align: left; cursor: pointer; border-radius: 8px; }
+.side-label-action { text-align: left; cursor: pointer; border-radius: 8px; flex-shrink: 0; }
 .side-label-action:hover { background: rgba(255, 255, 255, 0.07); color: var(--side-ink); }
 .side-add-folder { width: 20px; height: 20px; border-radius: 6px; color: var(--side-muted); margin-right: -2px; }
 .side-add-folder:hover { background: rgba(255, 255, 255, 0.07); color: var(--side-ink); box-shadow: none; }
 .side-projects { display: flex; flex-direction: column; gap: 2px; }
-.side-project-section { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: 50%; }
+/* REQ-389：提高侧栏项目区域高度，并在项目滚动列表与「新建项目」按钮之间提供渐变过渡 */
+.side-project-section { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
 .side-project-section > .side-label { flex-shrink: 0; }
-.side-project-section > .side-project.add { flex-shrink: 0; margin-top: 2px; }
-.side-project-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.side-project-section > .side-project.add { position: relative; z-index: 2; flex-shrink: 0; margin-top: 2px; }
+.side-project-section > .side-project.add::before {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 24px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--side-bg) 88%, var(--side-bg));
+}
+.side-project-scroll { min-height: 0; padding-bottom: 22px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .side-project-scroll > * { flex-shrink: 0; }
 .side-project-scroll::-webkit-scrollbar { width: 8px; }
 .side-project-scroll::-webkit-scrollbar-thumb { background-color: #57534e; border-radius: 6px; }
@@ -1905,8 +1911,12 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .app.chat-shell > .side .side-project-del,
 .app.chat-shell > .side .side-folder-del { color: var(--chat-side-muted); }
 .app.chat-shell > .side .side-project-del:hover { background: var(--danger-soft); color: var(--danger); }
-/* REQ-362：聊天模式左侧「数据看板」底部区与上方项目列表之间使用平滑渐变过渡 */
-.app.chat-shell > .side .side-project-scroll { padding-bottom: 18px; }
+/* REQ-362 / REQ-389：聊天模式项目列表与「新建项目」、底部「数据看板」之间使用平滑渐变过渡 */
+.app.chat-shell > .side .side-project-scroll { padding-bottom: 24px; }
+.app.chat-shell > .side .side-project-section > .side-project.add::before {
+  bottom: calc(100% + 1px); height: 26px;
+  background: linear-gradient(to bottom, transparent, var(--chat-side-bg) 84%, var(--chat-side-bg));
+}
 .app.chat-shell > .side .side-foot {
   position: relative; border-top: 0; padding-top: 10px;
 }

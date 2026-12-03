@@ -37,7 +37,7 @@ func versionComponents(value any) map[string]any {
 func readProjectVersions(root, source string) (string, map[string]any) {
 	empty := map[string]any{}
 	if source == "" {
-		source = "package.json"
+		source = "VERSION"
 	}
 	file, selector, selected := strings.Cut(source, "#")
 	if !filepath.IsAbs(root) || file == "" || filepath.IsAbs(file) || strings.Contains(strings.ReplaceAll(file, "\\", "/"), "..") {

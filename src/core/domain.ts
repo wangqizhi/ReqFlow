@@ -54,6 +54,8 @@ export type Item = {
   attachments?: Attachment[];
   gitCommittedVersion?: number;
   gitCommitHash?: string;
+  publishedVersion?: number;
+  publishedAt?: string;
   executionVersion?: number;
   verificationVersion?: string;
   verificationComponents?: Record<string, string>;
@@ -376,7 +378,7 @@ export async function projectConcurrencyToken(p: Project): Promise<string> {
   }));
 }
 export function mutationProjectIds(a: any): string[] | null {
-  const localOps = ['deleteProject', 'projectFolder', 'projectDescription', 'projectRemote', 'projectDir', 'projectSync', 'guidance', 'projectRuntime', 'verifySource', 'publishScript', 'baselineTemplate', 'assign', 'deferItem', 'item', 'aiItems', 'aiCandidateSubmit', 'deleteItem', 'moveItem', 'generate', 'submit', 'cancel', 'complete', 'completionNote', 'verificationVersion', 'revert', 'verify', 'regress', 'archive', 'gitCommitted'];
+  const localOps = ['deleteProject', 'projectFolder', 'projectDescription', 'projectRemote', 'projectDir', 'projectSync', 'guidance', 'projectRuntime', 'verifySource', 'publishScript', 'baselineTemplate', 'assign', 'deferItem', 'item', 'aiItems', 'aiCandidateSubmit', 'deleteItem', 'moveItem', 'generate', 'submit', 'cancel', 'complete', 'completionNote', 'verificationVersion', 'revert', 'verify', 'regress', 'archive', 'gitCommitted', 'published'];
   if (!(localOps.includes(a?.op) || ['requirementDraft', 'executionClaim', 'executionRelease'].includes(a?.op)) || typeof a.project !== 'string') return null;
   return [...new Set(a.op === 'moveItem' ? [a.project, a.targetProject] : [a.project])];
 }
@@ -490,7 +492,7 @@ async function applyOperation(s: Workspace, a: any) {
 
   const p = s.projects.find((p) => p.id === a.project);
   if (!p) throw new Error('项目不存在');
-  if (!['executionClaim', 'executionRelease', 'gitCommitted', 'requirementDraft', 'completionNote', 'verificationVersion'].includes(a.op)) {
+  if (!['executionClaim', 'executionRelease', 'gitCommitted', 'published', 'requirementDraft', 'completionNote', 'verificationVersion'].includes(a.op)) {
     const ids = [...(a.ids || []), ...(a.id ? [a.id] : [])];
     if (['cancel', 'submit'].includes(a.op)) ids.push(...(p.batches.find(b => b.id === a.batch)?.items.map(i => i.id) || []));
     if (['deleteProject', 'projectDir', 'projectDescription'].includes(a.op)) ids.push(...p.items.map(i => i.id));
@@ -714,6 +716,17 @@ async function applyOperation(s: Workspace, a: any) {
       if (item && Number.isInteger(snapshot.version) && snapshot.version > 0 && snapshot.version <= item.version) {
         item.gitCommittedVersion = Math.max(item.gitCommittedVersion || 0, snapshot.version);
         item.gitCommitHash = String(a.hash || '');
+      }
+    }
+    return;
+  }
+
+  if (a.op === 'published') {
+    for (const snapshot of a.items || []) {
+      const item = p.items.find((i) => i.id === snapshot.id);
+      if (item && Number.isInteger(snapshot.version) && snapshot.version > 0 && snapshot.version <= item.version) {
+        item.publishedVersion = Math.max(item.publishedVersion || 0, snapshot.version);
+        item.publishedAt = now;
       }
     }
     return;
@@ -1055,6 +1068,11 @@ async function applyOperation(s: Workspace, a: any) {
 /** 仅将已开发的需求累积进提交；待执行的计划不代表代码改动。 */
 export const pendingCommitItems = (p: Project) => p.items.filter((i) =>
   ['pending_verification', 'archived'].includes(i.status) && (i.gitCommittedVersion || 0) < i.version);
+/** 当前待验证需求是否全部已有发布成功记录（同版本号）。 */
+export const pendingVerificationPublished = (p?: Pick<Project, 'items'> | null) => {
+  const pending = (p?.items || []).filter((i) => !i.archived && i.status === 'pending_verification');
+  return pending.length > 0 && pending.every((i) => (i.publishedVersion || 0) >= i.version);
+};
 export const buildCommitMessage = (items: Item[]) => items.length
   ? items.map((i) => (i.type === 'bug' ? 'bugfix' : i.type === 'improvement' ? 'update' : 'feat') + ': ' + i.number + ' ' + (i.title || i.body.replace(/\s+/g, ' ').slice(0, 60))).join('\n')
   : '';
