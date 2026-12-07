@@ -26,6 +26,7 @@ type AISettings struct {
 	Model             string       `json:"model"`
 	ReasoningEffort   string       `json:"reasoningEffort,omitempty"`
 	RequestLogging    bool         `json:"requestLogging"`
+	ObserveUsage      bool         `json:"observeUsage,omitempty"`
 	ChatContextTokens int          `json:"chatContextTokens,omitzero"`
 }
 
@@ -102,6 +103,13 @@ func ValidateAISettings(value any) (AISettings, error) {
 			return s, errors.New("请求日志设置无效")
 		}
 		s.RequestLogging = enabled
+	}
+	if value, ok := v["observeUsage"]; ok {
+		enabled, ok := value.(bool)
+		if !ok {
+			return s, errors.New("用量观测设置无效")
+		}
+		s.ObserveUsage = enabled
 	}
 	if value, ok := v["chatContextTokens"]; ok {
 		number := aiNumber(value)
@@ -362,6 +370,6 @@ func (b *Backend) encodeAIProfile(s AISettings) (map[string]any, string, error) 
 		}
 		encoded = base64.StdEncoding.EncodeToString(encrypted)
 	}
-	stored := map[string]any{"id": s.ID, "kind": s.Kind, "cli": s.CLI, "provider": s.Provider, "url": s.URL, "format": s.Format, "model": s.Model, "reasoningEffort": s.ReasoningEffort, "requestLogging": s.RequestLogging, "encryptedKey": encoded}
+	stored := map[string]any{"id": s.ID, "kind": s.Kind, "cli": s.CLI, "provider": s.Provider, "url": s.URL, "format": s.Format, "model": s.Model, "reasoningEffort": s.ReasoningEffort, "requestLogging": s.RequestLogging, "observeUsage": s.ObserveUsage, "encryptedKey": encoded}
 	return stored, storage, nil
 }

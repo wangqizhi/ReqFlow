@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,7 +49,11 @@ func (b *Backend) readAgentUsageSettings() (agentUsageSettings, error) {
 func (b *Backend) invokeAgentUsage(channel string, args []any) (any, error) {
 	switch channel {
 	case "agents:usageSettings":
-		return b.readAgentUsageSettings()
+		settings, err := b.readAgentUsageSettings()
+		if err != nil {
+			return nil, err
+		}
+		return desktopOK(map[string]any{"settings": settings}), nil
 	case "agents:saveUsageSettings":
 		var patch struct {
 			Agent       string `json:"agent"`
@@ -80,7 +85,7 @@ func (b *Backend) invokeAgentUsage(channel string, args []any) (any, error) {
 		if err := aiWriteJSON(filepath.Join(b.DataDir, "agent-usage.json"), settings); err != nil {
 			return nil, errors.New("保存用量设置失败")
 		}
-		return settings, nil
+		return desktopOK(map[string]any{"settings": settings}), nil
 	case "agents:usage":
 		id := aiString(aiArg(args, 0))
 		settings, err := b.readAgentUsageSettings()
@@ -103,12 +108,160 @@ func (b *Backend) invokeAgentUsage(channel string, args []any) (any, error) {
 		case "dsh":
 			lines, err = readDeepSeekAgentUsage(ctx)
 		}
-		if err == nil && len(lines) == 0 {
-			err = errors.New("当前账户未返回可显示的额度或余额")
+		if err != nil {
+			return nil, err
 		}
-		return lines, err
+		if len(lines) == 0 {
+			return nil, errors.New("当前账户未返回可显示的额度或余额")
+		}
+		return desktopOK(map[string]any{"lines": lines}), nil
+	case "agents:usageProviders":
+		providers, err := b.readUsageProviders()
+		if err != nil {
+			return nil, err
+		}
+		return desktopOK(map[string]any{"providers": providers}), nil
+	case "agents:providerUsage":
+		id := aiString(aiArg(args, 0))
+		settings, err := b.readAISettings()
+		if err != nil {
+			return nil, err
+		}
+		var profile AISettings
+		for _, candidate := range settings.Profiles {
+			if candidate.ID == id {
+				profile = candidate
+			}
+		}
+		if profile.ID == "" || profile.Kind != "api" || !profile.ObserveUsage {
+			return nil, errors.New("此配置未开启用量观测")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		lines, err := readProviderUsage(ctx, profile)
+		if err != nil {
+			return nil, err
+		}
+		if len(lines) == 0 {
+			return nil, errors.New("当前账户未返回可显示的额度或余额")
+		}
+		return desktopOK(map[string]any{"lines": lines}), nil
 	}
 	return nil, errors.New("未知用量通道")
+}
+
+type agentUsageProvider struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// 开启了用量观测的 API 配置；只下发标识与名称，密钥留在后端。
+func (b *Backend) readUsageProviders() ([]agentUsageProvider, error) {
+	settings, err := b.readAISettings()
+	if err != nil {
+		return nil, err
+	}
+	providers := []agentUsageProvider{}
+	for _, profile := range settings.Profiles {
+		if profile.Kind == "api" && profile.ObserveUsage {
+			providers = append(providers, agentUsageProvider{ID: profile.ID, Name: profile.Provider})
+		}
+	}
+	return providers, nil
+}
+
+// API 型供应商按调用地址的域名选择用量接口；未收录的域名不发起请求。
+type usageProviderAPI struct {
+	path  string
+	lines func(json.RawMessage) ([]agentUsageLine, error)
+}
+
+func usageAPIFor(u *url.URL) (usageProviderAPI, bool) {
+	switch strings.ToLower(u.Hostname()) {
+	case "api.deepseek.com":
+		return usageProviderAPI{"/user/balance", func(raw json.RawMessage) ([]agentUsageLine, error) {
+			var payload deepSeekUsagePayload
+			if json.Unmarshal(raw, &payload) != nil {
+				return nil, errors.New("用量响应格式无效")
+			}
+			return payload.lines(), nil
+		}}, true
+	case "openrouter.ai":
+		return usageProviderAPI{"/api/v1/credits", openRouterCreditsLines}, true
+	case "opencode.ai":
+		// Zen 按量计费接口没有对应的用量查询，仅 Go 套餐可查。
+		if !openCodeGoURL(u) {
+			break
+		}
+		return usageProviderAPI{"/inference/go/v1/usage", opencodeGoUsageLines}, true
+	case "open.bigmodel.cn", "api.z.ai":
+		return usageProviderAPI{"/api/monitor/usage/quota/limit", zcodeQuotaLines}, true
+	}
+	return usageProviderAPI{}, false
+}
+
+func readProviderUsage(ctx context.Context, profile AISettings) ([]agentUsageLine, error) {
+	u, err := url.Parse(profile.URL)
+	if err != nil || u.Hostname() == "" {
+		return nil, errors.New("请先填写调用 URL 并保存")
+	}
+	if strings.TrimSpace(profile.APIKey) == "" {
+		return nil, errors.New("请先填写 API Key 并保存")
+	}
+	api, known := usageAPIFor(u)
+	if !known {
+		return nil, errors.New("该供应商暂不支持用量或余额查询")
+	}
+	// 已收录的域名固定访问 HTTPS 官方接口，不沿用配置里的协议、端口与路径。
+	var raw json.RawMessage
+	if err := usageGET(ctx, "https://"+u.Hostname()+api.path, profile.APIKey, &raw); err != nil {
+		return nil, err
+	}
+	return api.lines(raw)
+}
+
+// OpenRouter 返回累计充值与累计用量，余额取两者之差。
+func openRouterCreditsLines(raw json.RawMessage) ([]agentUsageLine, error) {
+	var payload struct {
+		Data struct {
+			TotalCredits *float64 `json:"total_credits"`
+			TotalUsage   *float64 `json:"total_usage"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil, errors.New("用量响应格式无效")
+	}
+	if payload.Data.TotalCredits == nil || payload.Data.TotalUsage == nil {
+		return nil, nil
+	}
+	return []agentUsageLine{{Label: "余额", Detail: fmt.Sprintf("%.2f USD", *payload.Data.TotalCredits-*payload.Data.TotalUsage)}}, nil
+}
+
+type opencodeGoUsagePayload struct {
+	Usage map[string]struct {
+		Percent  *float64   `json:"percent"`
+		ResetsAt *time.Time `json:"resetsAt"`
+	} `json:"usage"`
+}
+
+func opencodeGoUsageLines(raw json.RawMessage) ([]agentUsageLine, error) {
+	var payload opencodeGoUsagePayload
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil, errors.New("用量响应格式无效")
+	}
+	var lines []agentUsageLine
+	for _, window := range []struct{ key, label string }{{"rolling", "5 小时"}, {"weekly", "每周"}, {"monthly", "每月"}} {
+		usage, ok := payload.Usage[window.key]
+		if !ok || usage.Percent == nil {
+			continue
+		}
+		line := agentUsageLine{Label: window.label, RemainingPercent: usagePercent(100 - *usage.Percent)}
+		if usage.ResetsAt != nil {
+			line.ResetsAt = usage.ResetsAt.Unix()
+		}
+		lines = append(lines, line)
+	}
+	return lines, nil
 }
 
 func usageGET(ctx context.Context, endpoint, key string, target any) error {
@@ -126,15 +279,42 @@ func usageGET(ctx context.Context, endpoint, key string, target any) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		return errors.New("账户鉴权失败，请检查 API Key 和套餐")
+		return fmt.Errorf("账户鉴权失败，请检查 API Key 和套餐%s", usageErrorDetail(response.Body))
 	}
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("用量查询失败（HTTP %d）", response.StatusCode)
+		return fmt.Errorf("用量查询失败（HTTP %d）%s", response.StatusCode, usageErrorDetail(response.Body))
 	}
 	if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(target) != nil {
 		return errors.New("用量响应格式无效")
 	}
 	return nil
+}
+
+// 服务商用 JSON 说明失败原因时（如套餐已到期），把原因附在提示后面；兼容 {error:{message}}、{error:"…"} 与 {message}。
+func usageErrorDetail(body io.Reader) string {
+	var payload struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+	}
+	if json.NewDecoder(io.LimitReader(body, 1<<16)).Decode(&payload) != nil {
+		return ""
+	}
+	var nested struct {
+		Message string `json:"message"`
+	}
+	switch {
+	case json.Unmarshal(payload.Error, &nested) == nil && nested.Message != "":
+		payload.Message = nested.Message
+	case len(payload.Error) > 2 && payload.Error[0] == '"':
+		json.Unmarshal(payload.Error, &payload.Message)
+	}
+	if detail := []rune(strings.TrimSpace(payload.Message)); len(detail) > 120 {
+		payload.Message = string(detail[:120]) + "…"
+	}
+	if payload.Message == "" {
+		return ""
+	}
+	return "：" + payload.Message
 }
 
 func usageWindowLabel(minutes int) string {
@@ -163,12 +343,20 @@ func readZCodeAgentUsage(ctx context.Context, region string) ([]agentUsageLine, 
 	if region == "global" {
 		host = "https://api.z.ai"
 	}
-	var payload zcodeUsagePayload
-	if err := usageGET(ctx, host+"/api/monitor/usage/quota/limit", key, &payload); err != nil {
+	var raw json.RawMessage
+	if err := usageGET(ctx, host+"/api/monitor/usage/quota/limit", key, &raw); err != nil {
 		return nil, err
 	}
+	return zcodeQuotaLines(raw)
+}
+
+func zcodeQuotaLines(raw json.RawMessage) ([]agentUsageLine, error) {
+	var payload zcodeUsagePayload
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil, errors.New("用量响应格式无效")
+	}
 	if (payload.Success != nil && !*payload.Success) || (payload.Code != 0 && payload.Code != 200) {
-		return nil, errors.New("套餐额度查询失败，请检查 ZCode 所选地区及 API Key")
+		return nil, errors.New("套餐额度查询失败，请检查 API Key 和套餐地区")
 	}
 	return payload.lines(), nil
 }

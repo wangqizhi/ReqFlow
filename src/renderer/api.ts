@@ -94,7 +94,12 @@ export type ServerAgentDraft = Partial<ServerAgentEntry> & { token?: string };
 export type LocalAgent = { id: string; name: string; command: string; package: string; installed: boolean; version?: string; latest?: string; update?: boolean; error?: string; registryError?: string };
 export type AgentUsageSettings = { enabled: string[]; zcodeRegion: 'cn' | 'global' };
 export type AgentUsageSettingsPatch = { agent: string; enabled: boolean } | { zcodeRegion: AgentUsageSettings['zcodeRegion'] };
+/** 开启了用量观测的 API 型 AI 配置；密钥不下发到界面。 */
+export type AgentUsageProvider = { id: string; name: string };
 export type AgentUsageLine = { label: string; group?: string; remainingPercent?: number; detail?: string; resetsAt?: number };
+type AgentUsageFailure = { ok: false; error: string };
+type AgentUsageSettingsResult = { ok: true; settings: AgentUsageSettings } | AgentUsageFailure;
+type AgentUsageResult = { ok: true; lines: AgentUsageLine[] } | AgentUsageFailure;
 export type PublishSession = { running: boolean; step: string; startedAt: number; endedAt?: number; revision: number; result: { ok: boolean; output: string; error?: string } | null };
 export type TerminalSession = Omit<PublishSession, 'result'> & { project: string; projectId?: string; idle?: boolean; result: { ok: boolean; error?: string } | null };
 export type TerminalPeer = { runId: string; agent?: string };
@@ -132,9 +137,11 @@ export interface ReqFlowBridge {
   migrateStorage?(): Promise<{ ok: boolean; backend?: string; error?: string }>;
   getLocalAgents?(): Promise<{ ok: boolean; enabled?: string[]; error?: string }>;
   saveLocalAgents?(enabled: string[]): Promise<{ ok: boolean; error?: string }>;
-  getAgentUsageSettings?(): Promise<AgentUsageSettings>;
-  saveAgentUsageSettings?(patch: AgentUsageSettingsPatch): Promise<AgentUsageSettings>;
-  getAgentUsage?(id: string): Promise<AgentUsageLine[]>;
+  getAgentUsageSettings?(): Promise<AgentUsageSettingsResult>;
+  saveAgentUsageSettings?(patch: AgentUsageSettingsPatch): Promise<AgentUsageSettingsResult>;
+  getAgentUsage?(id: string): Promise<AgentUsageResult>;
+  getAgentUsageProviders?(): Promise<{ ok: true; providers: AgentUsageProvider[] } | AgentUsageFailure>;
+  getProviderUsage?(id: string): Promise<AgentUsageResult>;
   installLocalAgent?(id: string): Promise<{ ok: boolean; error?: string }>;
   detectLocalAgents?(): Promise<{ ok: boolean; agents?: LocalAgent[]; error?: string }>;
   updateState?(): Promise<UpdateState>;
@@ -379,6 +386,22 @@ function createMockBridge(): ReqFlowBridge {
     async saveAISettings(settings) {
       try { localStorage.setItem('reqflow-ai-settings', JSON.stringify(validateAISettings(settings))); return { ok: true }; }
       catch (e: any) { return { ok: false, error: e.message }; }
+    },
+    // 用量观测（REQ-399/REQ-400）：浏览器预览返回示例额度，用于检查浮层布局。
+    async getAgentUsageSettings() { return { ok: true, settings: { enabled: ['codex', 'zcode', 'dsh', 'agy'], zcodeRegion: 'cn' as const } }; },
+    async saveAgentUsageSettings() { return { ok: false, error: '用量设置仅桌面版可用' }; },
+    async getAgentUsageProviders() { return { ok: true, providers: [{ id: 'preview', name: 'deepseek' }] }; },
+    async getAgentUsage(id: string) {
+      const samples: Record<string, AgentUsageLine[]> = {
+        codex: [{ label: '5 小时', remainingPercent: 62, resetsAt: 1796600000 }, { label: '每周', remainingPercent: 31, resetsAt: 1797000000 }],
+        zcode: [{ label: '5 小时', group: 'Token', remainingPercent: 83.2, detail: '832000 / 1000000', resetsAt: 1796600000 }, { label: '每周', group: 'Token', remainingPercent: 55.7, detail: '5570000 / 10000000', resetsAt: 1797000000 }, { label: '每周', group: '积分', remainingPercent: 91, detail: '910 / 1000', resetsAt: 1797000000 }],
+        dsh: [{ label: '余额', detail: '37.67 CNY' }],
+        agy: [{ label: '5 小时', group: 'Gemini', remainingPercent: 75, resetsAt: 1796600000 }, { label: '每周', group: 'Gemini', remainingPercent: 40, resetsAt: 1797000000 }],
+      };
+      return id in samples ? { ok: true, lines: samples[id] } : { ok: false, error: '此 Agent 未开启用量观测' };
+    },
+    async getProviderUsage(id: string) {
+      return id === 'preview' ? { ok: true, lines: [{ label: '余额', detail: '37.67 CNY' }] } : { ok: false, error: '此配置未开启用量观测' };
     },
     async getShortcutSettings() {
       try {

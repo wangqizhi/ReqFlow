@@ -22,6 +22,8 @@ const channels = {
   getAgentUsageSettings: 'agents:usageSettings',
   saveAgentUsageSettings: 'agents:saveUsageSettings',
   getAgentUsage: 'agents:usage',
+  getAgentUsageProviders: 'agents:usageProviders',
+  getProviderUsage: 'agents:providerUsage',
   detectLocalAgents: 'agents:detect',
   installLocalAgent: 'agents:install',
   updateState: 'update:state',

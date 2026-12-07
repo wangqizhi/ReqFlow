@@ -1684,7 +1684,7 @@ export default function App() {
               ? <span className="remote-syncing" role="status"><RefreshCw size={14} className="terminal-loading-spinner" />正在连接 Server Agent…</span>
               : <><Check size={14} />{saved}</>}
             <button className="icon-btn" aria-label="刷新数据" title="数据每 15 秒自动刷新，点击立即刷新" onClick={() => void load()}><RefreshCw size={15} /></button>
-            <AgentUsageButton settings={agentUsage.settings} />
+            <AgentUsageButton settings={agentUsage.settings} providers={agentUsage.providers} />
             <button
               type="button"
               className={'mode-switch-btn' + (mode === 'CHAT' ? ' on' : '')}

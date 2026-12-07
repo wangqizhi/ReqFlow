@@ -6,6 +6,7 @@ import type { PublishRequestLog } from '../core/publish-log';
 import { emptyBackup, type BackupSettings, type BackupStatus, type RemoteSettings } from '../core/remote';
 import { DEFAULT_BASELINE_TEMPLATE, DEFAULT_PUBLISH_TEMPLATE, DEFAULT_CORE_PROMPT_TEMPLATE, type CustomPromptTemplate } from '../core/domain';
 import { Eye, FolderOpen, Download, Plus, Trash } from './icons';
+import { AI_SETTINGS_EVENT } from './agent-usage';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_DEFINITIONS,
@@ -222,6 +223,15 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
     return profiles.map(profile => profile.id === form.activeProfileId ? current : profile);
   }
   function configuration(): AISettings { return { ...form, profiles: draftProfiles() }; }
+  // 保存后通知顶栏用量浮层刷新已开启观测的供应商。
+  async function persistAI(payload: AISettings) {
+    const r = await bridge.saveAISettings(payload);
+    if (r.ok) {
+      setSavedAI(fingerprint(payload));
+      window.dispatchEvent(new Event(AI_SETTINGS_EVENT));
+    }
+    return r;
+  }
   const selectedCLI = cliStatuses.find(status => status.id === form.cli);
   const cliModels = selectedCLI?.models || [];
   const selectedModel = cliModels.find(model => model.id === form.model);
@@ -457,7 +467,7 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
     // 保存前固定本次写入的编辑态快照；保存期间的新输入不会被误标为已保存（REQ-288）。
     if (tab === 'ai') {
       const payload = configuration();
-      return perform(async () => { const r = await bridge.saveAISettings(payload); if (r.ok) setSavedAI(fingerprint(payload)); return r; }, 'AI 配置已保存，当前供应商已生效', 'save');
+      return perform(() => persistAI(payload), 'AI 配置已保存，当前供应商已生效', 'save');
     }
     if (tab === 'template') {
       const kind = templateKind, text = templateText, version = templateVersion;
@@ -483,9 +493,8 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
       const payloadAI = configuration();
       const payloadLogging = publishLogging;
       return perform(async () => {
-        const aiResult = await bridge.saveAISettings(payloadAI);
+        const aiResult = await persistAI(payloadAI);
         if (!aiResult.ok) return aiResult;
-        setSavedAI(fingerprint(payloadAI));
         const r = bridge.savePublishLogSettings ? await bridge.savePublishLogSettings({ enabled: payloadLogging }) : aiResult;
         if (r.ok) setSavedPublishLogging(payloadLogging);
         return r;
@@ -548,7 +557,7 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
     const payloadPrefs = prefs;
     const templateTexts: Record<string, string> = { baseline: baselineTpl, publish: publishTpl, core: coreTpl };
     const success = await perform(async () => {
-      if (aiDirty) { const r = await bridge.saveAISettings(payloadAI); if (!r.ok) return r; setSavedAI(fingerprint(payloadAI)); }
+      if (aiDirty) { const r = await persistAI(payloadAI); if (!r.ok) return r; }
       if (templateDirty || customTemplateDirty) {
         let version = templateVersion;
         for (const [kind, text, saved] of [['baseline', templateTexts.baseline, savedTemplates.baseline], ['publish', templateTexts.publish, savedTemplates.publish], ['core', templateTexts.core, savedTemplates.core]]) {
@@ -582,6 +591,7 @@ export const SettingsPage = forwardRef<SettingsPageHandle, { tab: string; projec
           <label className="field">调用 URL<input type="url" value={form.url} disabled={busy || !loaded} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="https://api.example.com/v1" /></label>
           <label className="field">模型名称 · 可填写或修改<input aria-label="模型名称" value={form.model || ''} disabled={busy || !loaded} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder="例如 deepseek-flash" /></label>
           <label className="field">API Key<div className="input-action"><input autoComplete="off" type={visible ? 'text' : 'password'} value={form.apiKey} disabled={busy || !loaded} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} /><button type="button" className="icon-btn" aria-label={visible ? '隐藏 API Key' : '显示 API Key'} aria-pressed={visible} onClick={() => setVisible(!visible)}><Eye />{visible && <span className="eye-slash" />}</button></div></label>
+          <div className="validation-setting"><div><label htmlFor="ai-observe-usage">观测用量</label><p>在顶栏「用量与余额」浮层显示此配置的 API 余额或套餐额度；按调用 URL 识别 DeepSeek、OpenRouter、OpenCode Go 与智谱 BigModel，保存后生效。</p></div><label className="switch"><input id="ai-observe-usage" type="checkbox" checked={form.observeUsage ?? false} disabled={busy || !loaded} onChange={e => setForm({ ...form, observeUsage: e.target.checked })} /><span className="slider" /><span className="switch-state">{form.observeUsage ? '已开启' : '已关闭'}</span></label></div>
           </> : <>
             <div className="cli-detection-head"><h3>本地 CLI</h3><button className="btn" type="button" disabled={detecting || !bridge.detectAIProviderCLIs} onClick={() => void detectCLIs()}>{detecting ? '检测中…' : '重新检测'}</button></div>
             {!bridge.detectAIProviderCLIs && <p className="settings-hint">本地 CLI 检测与生成仅桌面版可用。</p>}

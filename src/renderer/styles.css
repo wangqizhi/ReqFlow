@@ -1071,6 +1071,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .settings-footer .open-config-dir { margin-right: auto; }
 
 /* 设置工作台：功能导航位于应用侧栏，正文独立滚动，操作区始终可见。 */
+.settings-host { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .settings-page { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; padding: 24px 28px; position: relative; }
 .settings-page-head { flex-shrink: 0; margin-bottom: 20px; }
 .settings-page-head h1 { font-size: 18px; margin: 6px 0 8px; }
@@ -1830,23 +1831,26 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .agent-usage-toggle.on { color: var(--accent-dark); background: var(--accent-soft); }
 .agent-usage-panel {
   position: absolute; top: calc(100% + 6px); right: -90px; width: min(360px, calc(100vw - 100px));
-  display: flex; flex-direction: column; gap: 12px; max-height: min(520px, calc(100dvh - 65px));
-  padding: 16px; border: 1px solid var(--line-2); border-radius: 12px;
+  display: flex; flex-direction: column; gap: 10px; max-height: min(520px, calc(100dvh - 65px));
+  padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 12px;
   background: var(--panel); color: var(--ink); box-shadow: var(--shadow); z-index: 1;
 }
-.agent-usage-panel > header, .agent-usage-value, .agent-usage-detail {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-}
+.agent-usage-panel > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .agent-usage-panel h2 { margin: 0; font-size: 17px; }
+.agent-usage-panel .agent-usage-refresh:disabled { opacity: 1; cursor: default; }
 .agent-usage-list { overflow-y: auto; min-height: 0; }
-.agent-usage-list > section + section { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
-.agent-usage-list h3 { font-size: 14px; margin: 0; }
-.agent-usage-list p { margin: 8px 0 0; color: var(--muted); }
+.agent-usage-list > section + section { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.agent-usage-list h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 14px; margin: 0; }
+.agent-usage-list h3 time { flex-shrink: 0; font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.agent-usage-list p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
 .agent-usage-list .agent-usage-error { color: var(--danger); overflow-wrap: anywhere; }
-.agent-usage-line { display: grid; gap: 4px; margin-top: 8px; }
-.agent-usage-value strong { flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.agent-usage-detail { color: var(--muted); font-size: 12px; flex-wrap: wrap; }
-.agent-usage-line progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.agent-usage-line { margin-top: 6px; }
+.agent-usage-row { display: flex; align-items: center; gap: 10px; }
+.agent-usage-row > span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.agent-usage-row strong { flex-shrink: 0; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.agent-usage-reset { flex-shrink: 0; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.agent-usage-line progress { flex: 1; min-width: 36px; height: 4px; accent-color: var(--accent); }
+.agent-usage-detail { margin-top: 2px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .chat-main > .top {
   position: relative; background: var(--chat-surface); border-bottom: 1px solid var(--chat-divider);
