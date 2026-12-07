@@ -380,7 +380,7 @@ func TestAIChatPreparedContextExcludesDisabledSources(t *testing.T) {
 			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"changes\":[]}"}}]}`)
 			return
 		}
-		for _, expectation := range []string{"建立第一版候选", "待确认", "不要自行补齐关键假设", "在同一次工具调用的 reply 中一次性提出", "按原有 ID 更新候选", "同一需求最多追问一轮"} {
+		for _, expectation := range []string{"范围可以独立执行", "不写验收条件、待确认事项", "缺失信息只在面向用户的 reply 里集中询问", "按原 ID 更新已有候选", "同一需求最多追问一轮"} {
 			if !strings.Contains(prompt, expectation) {
 				t.Errorf("chat prompt does not specify %q", expectation)
 			}

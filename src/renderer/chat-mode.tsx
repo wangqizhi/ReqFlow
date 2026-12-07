@@ -283,6 +283,7 @@ export interface ChatModeProps {
   onScheduleItems(ids: string[]): Promise<boolean> | void;
   onSubmitVerify(item: Item): void;
   onRevertItem(item: Item): void;
+  onReleaseItems(items: Item[]): void;
   onVerifyPass(item: Item): void;
   onVerifyFail(item: Item): void;
   onReopenArchived(item: Item): void;
@@ -443,7 +444,7 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
 function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
   onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onNewItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
-  onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
+  onRevertItem, onReleaseItems, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
   publishScript, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
   onDetectPublishScript, onExecutePublish, onStopPublish,
   terminalSlot, terminalView, onSelectTerminalView, terminalPanelOpen, notify
@@ -1791,7 +1792,7 @@ function ChatModeSession({
                             const running = submittingIds.has(actionId);
                             const isBlocked = act.state === 'blocked' || act.blocked || act.allowed === false;
                             if (act.action === 'create' && act.state === 'applied' && act.draft && act.resultId && act.resultNumber) {
-                              return <SubmittedChatRequirement key={actionId} item={act.draft} number={act.resultNumber} onLocate={() => locateFlowItem(act.resultId!)} />;
+                              return <SubmittedChatRequirement key={actionId} item={project.items.find(i => i.id === act.resultId) || act.draft} number={act.resultNumber} onLocate={() => locateFlowItem(act.resultId!)} />;
                             }
                             return (
                               <div key={actionId} className={`chat-pool-action-card state-${act.state || 'pending'}${isBlocked ? ' is-blocked' : ''}`}>
@@ -2116,7 +2117,7 @@ function ChatModeSession({
 
                         <div className="chat-req-checklist-items">
                           {uniqueChanges.map(({ id, action, item, receipt }) => {
-                            if (receipt) return <SubmittedChatRequirement key={id} item={item} number={receipt.number} onLocate={() => locateFlowItem(receipt.id)} />;
+                            if (receipt) return <SubmittedChatRequirement key={id} item={project.items.find(i => i.id === receipt.id) || item} number={receipt.number} onLocate={() => locateFlowItem(receipt.id)} />;
                             const checked = checkedMap[id] !== false;
                             const isSubmitting = submittingIds.has(id);
                             return (
@@ -2630,6 +2631,7 @@ function ChatModeSession({
           onScheduleItems={onScheduleItems}
           onSubmitVerify={onSubmitVerify}
           onRevertItem={onRevertItem}
+          onReleaseItems={onReleaseItems}
           onVerifyPass={onVerifyPass}
           onVerifyFail={onVerifyFail}
           onReopenArchived={onReopenArchived}

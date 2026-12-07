@@ -728,6 +728,32 @@ func ScheduledBatch(p, i map[string]any) map[string]any {
 	}
 	return nil
 }
+
+func coreGenerateBatch(p map[string]any, selected []any, now string) {
+	snapshots := make([]any, 0, len(selected))
+	for _, v := range selected {
+		i := coreMap(v)
+		i["flowEvents"] = append(coreList(i["flowEvents"]), map[string]any{"operation": "generate", "stage": i["status"], "time": now, "version": i["version"]})
+		snapshot := coreMap(coreClone(i))
+		for k, v := range RequirementSettings(p, i) {
+			snapshot[k] = v
+		}
+		snapshots = append(snapshots, snapshot)
+	}
+	text := BuildPrompt(p, snapshots)
+	batches := coreList(p["batches"])
+	p["batches"] = append([]any{map[string]any{"id": coreUUID(), "number": int64(len(batches) + 1), "mode": "develop", "status": "draft", "text": text, "hash": coreHash(text), "guideVersion": p["guideVersion"], "templateVersion": int64(5), "items": snapshots, "time": now}}, batches...)
+}
+
+func coreRescheduleReturned(p, i, a map[string]any, from, now string) {
+	if a["destination"] != "schedule" {
+		return
+	}
+	i["flowEvents"] = append(coreList(i["flowEvents"]), map[string]any{
+		"operation": a["op"], "stage": i["status"], "from": from, "time": now, "version": i["version"],
+	})
+	coreGenerateBatch(p, []any{i}, now)
+}
 func coreExecutor(i map[string]any) string {
 	e := coreString(i["executor"])
 	if e == "" {
@@ -869,6 +895,47 @@ func Apply(s, a map[string]any) error {
 
 var coreExecutorPattern = regexp.MustCompile(`^(ai|human|(?:plugin|agent):[a-zA-Z0-9_.-]+)$`)
 var coreChatSubmissionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var coreChatSection = regexp.MustCompile(`^\s*(?:#{1,6}\s*)?(?:[-*+]\s+|\d+[.)、]\s*)?\**\s*(待确认(?:事项|项)?|待澄清(?:事项|项)?|需确认(?:事项|项)?|未确认(?:事项|项)?|待定|(?i:TBD)|验收条件|验证条件)\s*\**\s*([：:]?)(.*)$`)
+var coreChatClause = regexp.MustCompile(`[^。！？；!?;]+[。！？；!?;]*`)
+var coreChatUnconfirmed = regexp.MustCompile(`(?:待确认|待澄清|需确认|尚未确认|有待确认|待定|(?i:\bTBD\b))\s*[）)】\]*。；;]*$`)
+var coreChatUncertainty = regexp.MustCompile(`待确认|待澄清|需确认|尚未确认|待定|(?i:\bTBD\b)|[？?]`)
+
+// AI can discuss open questions in chat. Store only the confirmed scope in a new requirement.
+func coreConfirmedChatText(text string) string {
+	lines := []string{}
+	skipSection := false
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			skipSection = false
+		}
+		if marker := coreChatSection.FindStringSubmatch(line); marker != nil {
+			empty := strings.Trim(marker[3], " *\t\r") == ""
+			if marker[2] != "" || empty {
+				skipSection = skipSection || strings.HasPrefix(trimmed, "#") || empty
+				continue
+			}
+		}
+		if skipSection {
+			continue
+		}
+		if !coreChatUncertainty.MatchString(line) {
+			lines = append(lines, line)
+			continue
+		}
+		confirmed := ""
+		for _, clause := range coreChatClause.FindAllString(line, -1) {
+			clauseEnd := strings.TrimSpace(clause)
+			if !coreChatUnconfirmed.MatchString(clauseEnd) && !strings.HasSuffix(clauseEnd, "？") && !strings.HasSuffix(clauseEnd, "?") {
+				confirmed += clause
+			}
+		}
+		if strings.TrimSpace(confirmed) != "" {
+			lines = append(lines, confirmed)
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
 
 func coreSubmitChatCandidates(project map[string]any, session string, list []any, now string) error {
 	if !coreChatSubmissionID.MatchString(session) {
@@ -898,7 +965,7 @@ func coreSubmitChatCandidates(project map[string]any, session string, list []any
 		if !ok || strings.TrimSpace(body) == "" {
 			return errors.New("候选需求须填写正文")
 		}
-		action := map[string]any{"title": coreString(item["title"]), "body": body, "criteria": coreString(item["criteria"]),
+		action := map[string]any{"title": coreString(item["title"]), "body": body, "fromAIChat": true,
 			"type": item["type"], "priority": item["priority"]}
 		if usage := coreMap(item["creationUsage"]); len(usage) > 0 {
 			turn := coreString(usage["turnId"])
@@ -1472,17 +1539,33 @@ func coreApplyOperation(s, a map[string]any) error {
 		return claimAIExecution(p, a, now)
 	case "executionRelease":
 		i := coreFind(items, a["id"])
-		if i == nil || ActiveAIExecution(i) == nil {
+		if i == nil {
 			return errors.New("需求没有正在执行的 AI 任务")
 		}
-		if coreString(a["run"]) != "" && ActiveAIExecution(i)["runId"] != a["run"] {
-			return errors.New("AI 任务属于另一运行记录")
+		execution := ActiveAIExecution(i)
+		from := coreString(i["status"])
+		if coreTruthy(a["assignmentBatch"]) {
+			if execution != nil || coreTruthy(i["archived"]) || !coreIn(from, "ready", "in_progress") ||
+				coreExecutor(i) != "ai" || ScheduledBatch(p, i)["id"] != a["assignmentBatch"] {
+				return errors.New("终端任务状态已变化，请重新选择")
+			}
+			coreHistory(i, map[string]any{"event": "释放 AI 任务", "time": now, "note": coreString(a["note"])})
+		} else {
+			if execution == nil {
+				return errors.New("需求没有正在执行的 AI 任务")
+			}
+			if coreString(a["run"]) != "" && execution["runId"] != a["run"] {
+				return errors.New("AI 任务属于另一运行记录")
+			}
+			finishAIExecution(i, now, "released")
+			coreHistory(i, map[string]any{"event": "释放 AI 任务", "time": now, "note": coreString(a["note"]), "execution": coreClone(i["aiExecution"])})
 		}
-		if ScheduledBatch(p, i) == nil {
+		if a["destination"] == "schedule" {
+			i["status"] = "ready"
+			coreRescheduleReturned(p, i, a, from, now)
+		} else if ScheduledBatch(p, i) == nil {
 			i["status"] = "ready"
 		}
-		finishAIExecution(i, now, "released")
-		coreHistory(i, map[string]any{"event": "释放 AI 任务", "time": now, "note": coreString(a["note"]), "execution": coreClone(i["aiExecution"])})
 		return nil
 	case "deferItem":
 		i := coreFind(items, a["id"])
@@ -1519,18 +1602,7 @@ func coreApplyOperation(s, a map[string]any) error {
 		if len(selected) == 0 {
 			return errors.New("请选择待执行或执行中的需求")
 		}
-		snapshots := []any{}
-		for _, v := range selected {
-			i := coreMap(v)
-			i["flowEvents"] = append(coreList(i["flowEvents"]), map[string]any{"operation": "generate", "stage": i["status"], "time": now, "version": i["version"]})
-			snapshot := coreMap(coreClone(i))
-			for k, v := range RequirementSettings(p, i) {
-				snapshot[k] = v
-			}
-			snapshots = append(snapshots, snapshot)
-		}
-		text := BuildPrompt(p, snapshots)
-		p["batches"] = append([]any{map[string]any{"id": coreUUID(), "number": int64(len(batches) + 1), "mode": "develop", "status": "draft", "text": text, "hash": coreHash(text), "guideVersion": p["guideVersion"], "templateVersion": int64(5), "items": snapshots, "time": now}}, batches...)
+		coreGenerateBatch(p, selected, now)
 		return nil
 	case "submit", "cancel":
 		b := coreFind(batches, a["batch"])
@@ -1727,8 +1799,10 @@ func coreApplyOperation(s, a map[string]any) error {
 		if i["status"] != "in_progress" && !(i["status"] == "ready" && ScheduledBatch(p, i) != nil) {
 			return errors.New("需求不在执行中")
 		}
+		from := coreString(i["status"])
 		i["status"] = "ready"
 		coreHistory(i, map[string]any{"event": "退回待执行", "time": now, "note": coreString(a["note"])})
+		coreRescheduleReturned(p, i, a, from, now)
 		return nil
 	case "verify":
 		if i["status"] != "pending_verification" {
@@ -1774,6 +1848,7 @@ func coreApplyOperation(s, a map[string]any) error {
 			i["status"] = "ready"
 			i["archived"] = false
 			i["version"] = coreNum(i["version"]) + 1
+			coreRescheduleReturned(p, i, a, "pending_verification", now)
 		}
 		return nil
 	case "regress":
@@ -1784,6 +1859,7 @@ func coreApplyOperation(s, a map[string]any) error {
 		i["status"] = "ready"
 		i["archived"] = false
 		i["version"] = coreNum(i["version"]) + 1
+		coreRescheduleReturned(p, i, a, "archived", now)
 		return nil
 	case "archive":
 		if i["status"] == "in_progress" {
@@ -1861,6 +1937,13 @@ func coreApplyItem(p, a map[string]any, now string) error {
 	body := coreString(value("body", ""))
 	if coreHas(a, "body") && a["body"] == nil {
 		body = "null"
+	}
+	if existing == nil && coreTruthy(a["fromAIChat"]) {
+		title, body = coreConfirmedChatText(title), coreConfirmedChatText(body)
+		if body == "" {
+			return errors.New("需求正文需要有明确可执行的内容")
+		}
+		criteria = []any{}
 	}
 	typ := coreString(value("type", "feature"))
 	priority := coreString(value("priority", "P1"))

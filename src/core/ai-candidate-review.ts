@@ -12,7 +12,6 @@ export function candidateIssues(item: AIDraft) {
   if (!Object.hasOwn(candidateKinds, item.type)) required.push('type');
   if (!candidatePriorities.includes(item.priority)) required.push('priority');
   if (!item.title.trim()) suggested.push('title');
-  if (!item.criteria.some(criterion => criterion.trim())) suggested.push('criteria');
   return { required, suggested };
 }
 

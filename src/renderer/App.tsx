@@ -112,6 +112,7 @@ export default function App() {
   const [agentDetached, setAgentDetached] = useState<Record<string, boolean>>({});
   const [executionClock, setExecutionClock] = useState(Date.now());
   const [releaseItem, setReleaseItem] = useState<Item | null>(null);
+  const [chatRelease, setChatRelease] = useState<{ project: string; items: { id: string; number: string; run?: string; assignmentBatch?: string }[] } | null>(null);
   const [archiveView, setArchiveView] = useState('items');
   const [scheduleMode, setScheduleMode] = useState('through');
   const [scheduleDate, setScheduleDate] = useState(localDate());
@@ -430,7 +431,7 @@ export default function App() {
       type: draft?.type || 'feature',
       priority: draft?.priority || 'P1',
       executor: 'ai',
-      criteria: Array.isArray(draft?.criteria) ? draft!.criteria.join('\n') : '',
+      fromAIChat: true,
     }, true);
     if (!r) return null;
     const updated = r.projects.find(project => project.id === p.id);
@@ -876,7 +877,6 @@ export default function App() {
         return { ...sessions, [projectId]: { runId: result.runId!, open: true, assignments, agent: actual, startedAt: previous?.runId === result.runId ? previous.startedAt : Date.now() } };
       });
       setTerminalTabs(tabs => ({ ...tabs, [projectId]: 'agent' }));
-      setChatTerminalViews(views => views[projectId] === 'chat' ? { ...views, [projectId]: 'docked' } : views);
       setCompleteConfirm(null);
       setAssignModal(null);
       setTab('executing');
@@ -1160,7 +1160,7 @@ export default function App() {
     if (!binding || !p) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || mode === 'SETTINGS') return;
-      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || projectCommand || projectMenu || completeConfirm || assignModal || publishConfirm || dirConfirm || bulkConfirm || releaseItem || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
+      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || projectCommand || projectMenu || completeConfirm || assignModal || publishConfirm || dirConfirm || bulkConfirm || releaseItem || chatRelease || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('.xterm, [data-shortcut-capture="true"]')) return;
       if (!matchesShortcut(e, binding)) return;
@@ -1171,7 +1171,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, projectCommand, projectMenu, completeConfirm, assignModal, publishConfirm, dirConfirm, bulkConfirm, releaseItem, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
+  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, projectCommand, projectMenu, completeConfirm, assignModal, publishConfirm, dirConfirm, bulkConfirm, releaseItem, chatRelease, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
   // REQ-333：修改项目引导词或源内容变化后，一键重新排期覆盖当前排期表中的待开发需求（排除已归档与执行中）
   const rescheduleTargets = useMemo(() => {
     if (!stale || !p) return [];
@@ -1253,7 +1253,7 @@ export default function App() {
     }
   }
   async function revertItem(i: Item) {
-    if (await act({ op: 'revert', id: i.id })) {
+    if (await act({ op: 'revert', id: i.id, destination: 'pool' }, true)) {
       setTab('feature');
       notify('已退回需求池，可编辑后重新排期');
     }
@@ -1263,7 +1263,7 @@ export default function App() {
     if (!items.length) return;
     let count = 0;
     for (const item of items) {
-      const action = tab === 'executing' ? { op: 'executionRelease', id: item.id, run: item.aiExecution?.runId, note: '用户批量释放任务' } : { op: 'revert', id: item.id };
+      const action = tab === 'executing' ? { op: 'executionRelease', id: item.id, run: item.aiExecution?.runId, note: '用户批量释放任务' } : { op: 'revert', id: item.id, destination: 'pool' };
       if (!await act(action, true)) break;
       count++;
     }
@@ -1280,6 +1280,35 @@ export default function App() {
     }
     setGlobalSelected([]);
     notify(`已释放 ${count} / ${entries.length} 条任务`, count === entries.length ? undefined : 'err');
+  }
+  function confirmChatRelease(items: Item[]) {
+    if (!p) return;
+    const tasks = items.flatMap(item => {
+      const run = activeAIExecution(item)?.runId;
+      const assignmentBatch = run ? undefined : agentSession?.assignments[item.id]?.batchId;
+      return run || assignmentBatch ? [{ id: item.id, number: item.number, run, assignmentBatch }] : [];
+    });
+    if (tasks.length) setChatRelease({ project: p.id, items: tasks });
+  }
+  async function releaseChatTasks() {
+    if (!chatRelease || busyRef.current) return;
+    const { project, items } = chatRelease;
+    let count = 0;
+    for (const { id, run, assignmentBatch } of items) {
+      if (!await act({ op: 'executionRelease', project, id, run, assignmentBatch, destination: 'schedule', note: '用户在聊天模式释放任务' }, true)) break;
+      count++;
+    }
+    setChatRelease(null);
+    if (count) notify(`已释放 ${count} / ${items.length} 条任务并退回排期表`, count === items.length ? undefined : 'err');
+  }
+  async function returnFromVerification(destination: 'schedule' | 'pool') {
+    if (!editing) return;
+    const action = modal === 'verify' ? { op: 'verify', pass: false, fixed: fixedIdx } : { op: 'regress' };
+    if (await act({ ...action, id: editing.id, note, destination }, true)) {
+      setModal('');
+      setSelected([]);
+      notify(destination === 'pool' ? '已退回需求池' : '已退回排期表');
+    }
   }
   function changeTab(v: string) {
     setTab(v);
@@ -1758,6 +1787,7 @@ export default function App() {
             onScheduleItems={ids => generate(ids)}
             onSubmitVerify={item => void submitItem(item)}
             onRevertItem={item => void revertItem(item)}
+            onReleaseItems={confirmChatRelease}
             onVerifyPass={item => void recordPass(item)}
             onVerifyFail={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('verify'); }}
             onReopenArchived={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('regress'); }}
@@ -2106,6 +2136,16 @@ export default function App() {
           <p>确认 {releaseItem.number} 的 {releaseItem.aiExecution && clientLabels[releaseItem.aiExecution.client]} 已停止执行后释放。释放后其他 AI 可以领取，原运行记录将不能再提交完成。</p>
           <div className="settings-actions"><button className="btn" disabled={busy} onClick={() => setReleaseItem(null)}>取消</button><button className="btn primary" disabled={busy} onClick={async () => { if (await act({ op: 'executionRelease', id: releaseItem.id, run: releaseItem.aiExecution?.runId, note: '用户手动释放中断任务' })) { setReleaseItem(null); notify('任务已释放，可重新领取'); } }}>确认释放</button></div>
         </div></div>}
+      {chatRelease && <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="chat-release-title">
+        <div className="dialog">
+          <div className="dialog-head"><h3 id="chat-release-title">{chatRelease.items.length === 1 ? '确认释放任务' : '确认批量释放任务'}</h3></div>
+          <p>{chatRelease.items.length === 1 ? chatRelease.items[0].number : `${chatRelease.items.length} 条选中任务`}将退回排期表。请确认对应的 Agent 已停止处理这些任务。释放后，原运行记录无法提交完成。</p>
+          <div className="settings-actions">
+            <button className="btn" disabled={busy} onClick={() => setChatRelease(null)}>取消</button>
+            <button className="btn primary" disabled={busy} onClick={() => void releaseChatTasks()}>确认释放</button>
+          </div>
+        </div>
+      </div>}
       {aiOpen && p && <AIRequirements key={p.id} project={p} onClose={() => setAiOpen(false)}
         statusLabel={item => item.archived ? '已归档' : executing(item) ? '执行中' : labels[item.status] || item.status}
         insert={async (session, items) => {
@@ -2675,14 +2715,11 @@ export default function App() {
                       ? '描述本次新出现的问题；之前的问题用上方选项确认状态'
                       : '描述哪里未通过，会自动带入下一轮 Prompt；也可以留空'} />
                 </label>
-                <button className="btn primary" disabled={busy}
-                  onClick={async () => {
-                    // 退回后停留在待验证列表继续处理其余需求；去向用 toast 说明
-                    if (await act({ op: 'verify', id: editing.id, pass: false, note, fixed: fixedIdx })) {
-                      setModal('');
-                      notify('已退回待执行，可稍后编辑重新生成 Prompt');
-                    }
-                  }}>记录未通过，退回待执行</button>
+                <div className="editor-footer">
+                  <button type="button" className="btn" disabled={busy} onClick={() => void closeModal()}>取消</button>
+                  <button className="btn" disabled={busy} onClick={() => void returnFromVerification('pool')}>退回需求池</button>
+                  <button className="btn primary" disabled={busy} onClick={() => void returnFromVerification('schedule')}>退回排期表</button>
+                </div>
               </>
             )}
 
@@ -2691,13 +2728,8 @@ export default function App() {
                 <label className="field">回归问题（选填）<textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} /></label>
                 <div className="editor-footer">
                   <button type="button" className="btn" disabled={busy} onClick={() => void closeModal()}>取消</button>
-                  <button className="btn primary" disabled={busy}
-                    onClick={async () => {
-                      if (await act({ op: 'regress', id: editing!.id, note })) {
-                        setModal(''); setSelected([]);
-                        notify('已重新打开，需求回到待执行');
-                      }
-                    }}>退回待执行</button>
+                  <button className="btn" disabled={busy} onClick={() => void returnFromVerification('pool')}>退回需求池</button>
+                  <button className="btn primary" disabled={busy} onClick={() => void returnFromVerification('schedule')}>退回排期表</button>
                 </div>
               </>
             )}

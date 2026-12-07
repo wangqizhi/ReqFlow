@@ -90,6 +90,50 @@ export function scheduledBatch(p: Project, i: Item) {
   return batch && batch.guideVersion === p.guideVersion && old?.version === i.version && (old.executor || 'ai') === (i.executor || 'ai') ? batch : undefined;
 }
 
+async function generateBatch(p: Project, items: Item[], now: string) {
+  for (const i of items) (i.flowEvents ||= []).push({ operation: 'generate', stage: i.status, time: now, version: i.version });
+  const snapshots = items.map(i => ({ ...structuredClone(i), ...requirementSettings(p, i) }));
+  const text = buildPrompt(p, snapshots);
+  p.batches.unshift({
+    id: crypto.randomUUID(), number: p.batches.length + 1, mode: 'develop', status: 'draft',
+    text, hash: await sha256Hex(text), guideVersion: p.guideVersion, templateVersion: 5, items: snapshots, time: now,
+  });
+}
+
+async function rescheduleReturned(p: Project, i: Item, a: { op: string; destination?: string }, from: string, now: string) {
+  if (a.destination !== 'schedule') return;
+  (i.flowEvents ||= []).push({ operation: a.op, stage: i.status, from, time: now, version: i.version });
+  await generateBatch(p, [i], now);
+}
+
+function confirmedChatText(text: string) {
+  const lines: string[] = [];
+  const section = /^\s*(?:#{1,6}\s*)?(?:[-*+]\s+|\d+[.)、]\s*)?\**\s*(?:待确认(?:事项|项)?|待澄清(?:事项|项)?|需确认(?:事项|项)?|未确认(?:事项|项)?|待定|TBD|验收条件|验证条件)\s*\**\s*([：:]?)(.*)$/i;
+  const unconfirmed = /(?:待确认|待澄清|需确认|尚未确认|有待确认|待定|\bTBD\b)\s*[）)】\]*。；;]*$|[？?]$/i;
+  let skipSection = false;
+  for (const line of text.split('\n')) {
+    const heading = line.trimStart().startsWith('#');
+    if (heading) skipSection = false;
+    const marker = section.exec(line);
+    if (marker) {
+      const empty = !marker[2].replace(/[\s*]/g, '');
+      if (marker[1] || empty) {
+        skipSection ||= heading || empty;
+        continue;
+      }
+    }
+    if (skipSection) continue;
+    if (!/(?:待确认|待澄清|需确认|尚未确认|待定|\bTBD\b|[？?])/i.test(line)) {
+      lines.push(line);
+      continue;
+    }
+    const clauses = line.match(/[^。！？；!?;]+[。！？；!?;]*/g) || [];
+    const confirmed = clauses.filter(clause => !unconfirmed.test(clause.trim())).join('');
+    if (confirmed.trim()) lines.push(confirmed);
+  }
+  return lines.join('\n').trim();
+}
+
 /** 待验证「运行」按钮使用的验证源：本地程序（绝对路径）或网页地址。 */
 export type VerifySource = { kind: 'exe' | 'url'; value: string };
 
@@ -565,7 +609,7 @@ async function applyOperation(s: Workspace, a: any) {
       if (receipts[key]) continue;
       if (typeof item.body !== 'string' || !item.body.trim()) throw Error('候选需求须填写正文');
       await applyOperation(nextState, {
-        op: 'item', project: p.id, title: item.title || '', body: item.body, criteria: item.criteria || '',
+        op: 'item', project: p.id, title: item.title || '', body: item.body, fromAIChat: true,
         type: item.type, priority: item.priority, attachments: [],
       });
       const { id, number } = next.items.at(-1)!;
@@ -607,10 +651,24 @@ async function applyOperation(s: Workspace, a: any) {
   }
   if (a.op === 'executionRelease') {
     const i = p.items.find(i => i.id === a.id);
-    if (!i || !activeAIExecution(i)) throw Error('需求没有正在执行的 AI 任务');
-    if (a.run && i.aiExecution!.runId !== a.run) throw Error('AI 任务属于另一运行记录');
-    finishAIExecution(i, now, 'released');
-    i.history.unshift({ event: '释放 AI 任务', time: now, note: String(a.note || ''), execution: structuredClone(i.aiExecution) });
+    if (!i) throw Error('需求没有正在执行的 AI 任务');
+    const execution = activeAIExecution(i);
+    const from = i.status;
+    const history = { event: '释放 AI 任务', time: now, note: String(a.note || '') };
+    if (a.assignmentBatch) {
+      if (execution || i.archived || !['ready', 'in_progress'].includes(from) ||
+        (i.executor || 'ai') !== 'ai' || scheduledBatch(p, i)?.id !== a.assignmentBatch) throw Error('终端任务状态已变化，请重新选择');
+      i.history.unshift(history);
+    } else {
+      if (!execution) throw Error('需求没有正在执行的 AI 任务');
+      if (a.run && execution.runId !== a.run) throw Error('AI 任务属于另一运行记录');
+      finishAIExecution(i, now, 'released');
+      i.history.unshift({ ...history, execution: structuredClone(execution) });
+    }
+    if (a.destination === 'schedule') {
+      i.status = 'ready';
+      await rescheduleReturned(p, i, a, from, now);
+    } else if (!scheduledBatch(p, i)) i.status = 'ready';
     return;
   }
 
@@ -760,7 +818,7 @@ async function applyOperation(s: Workspace, a: any) {
   if (a.op === 'item') {
     const existing = p.items.find((i) => i.id === a.id);
     // 部分编辑：未传的字段回退到已有值（新增时回退到默认值），标题选填，留空时 Prompt 中仅显示需求编号
-    const criteria =
+    let criteria =
       a.criteria === undefined
         ? (existing?.criteria ?? [])
         : String(a.criteria)
@@ -777,8 +835,14 @@ async function applyOperation(s: Workspace, a: any) {
       throw new Error('图片附件无效（最多 12 张，每张最多 10MB，支持 PNG/JPG/WebP/GIF）');
     // 默认不带计划日期；只有调用方显式传入日期（如用户在日期控件点选）才记录
     const scheduledDate = a.scheduledDate === undefined ? existing?.scheduledDate : validateDate(a.scheduledDate);
-    const title = a.title === undefined ? (existing?.title ?? '') : String(a.title).trim();
-    const body = a.body === undefined ? (existing?.body ?? '') : String(a.body);
+    let title = a.title === undefined ? (existing?.title ?? '') : String(a.title).trim();
+    let body = a.body === undefined ? (existing?.body ?? '') : String(a.body);
+    if (!existing && a.fromAIChat) {
+      title = confirmedChatText(title);
+      body = confirmedChatText(body);
+      if (!body) throw Error('需求正文需要有明确可执行的内容');
+      criteria = [];
+    }
     const type = a.type ?? existing?.type ?? 'feature';
     const priority = a.priority ?? existing?.priority ?? 'P1';
     const executor = a.executor ?? existing?.executor ?? 'ai';
@@ -842,25 +906,7 @@ async function applyOperation(s: Workspace, a: any) {
       items.some((i: Item) => !i || i.archived || (i.status !== 'ready' && i.status !== 'in_progress'))
     )
       throw new Error('请选择待执行或执行中的需求');
-    for (const i of items as Item[]) (i.flowEvents ||= []).push({ operation: 'generate', stage: i.status, time: now, version: i.version });
-    const snapshots = items.map((i: Item) => ({
-      ...structuredClone(i),
-      ...requirementSettings(p, i)
-    }));
-    const text = buildPrompt(p, snapshots);
-    const hash = await sha256Hex(text);
-    p.batches.unshift({
-      id: crypto.randomUUID(),
-      number: p.batches.length + 1,
-      mode: 'develop',
-      status: 'draft',
-      text,
-      hash,
-      guideVersion: p.guideVersion,
-      templateVersion: 5,
-      items: snapshots,
-      time: now
-    });
+    await generateBatch(p, items, now);
     return;
   }
 
@@ -1010,8 +1056,10 @@ async function applyOperation(s: Workspace, a: any) {
   if (a.op === 'revert') {
     // 单条退回待执行：不必取消整个批次，退回后即可编辑；同批次其他需求不受影响
     if (i.status !== 'in_progress' && !(i.status === 'ready' && scheduledBatch(p, i))) throw new Error('需求不在执行中');
+    const from = i.status;
     i.status = 'ready';
     i.history.unshift({ event: '退回待执行', time: now, note: String(a.note || '') });
+    await rescheduleReturned(p, i, a, from, now);
     return;
   }
   if (a.op === 'verify') {
@@ -1044,6 +1092,7 @@ async function applyOperation(s: Workspace, a: any) {
       i.status = 'ready';
       i.archived = false;
       i.version++;
+      await rescheduleReturned(p, i, a, 'pending_verification', now);
     }
     return;
   }
@@ -1053,6 +1102,7 @@ async function applyOperation(s: Workspace, a: any) {
     i.status = 'ready';
     i.archived = false;
     i.version++;
+    await rescheduleReturned(p, i, a, 'archived', now);
     return;
   }
   if (a.op === 'archive') {

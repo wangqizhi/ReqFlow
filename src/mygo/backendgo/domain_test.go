@@ -17,8 +17,8 @@ func TestAIChatSubmissionAtomicAndIdempotent(t *testing.T) {
 	}
 	project := coreMap(coreList(coreMap(state["state"])["projects"])[0])
 	id := project["id"]
-	first := map[string]any{"id": "one", "title": "已选甲", "body": "第一条正文"}
-	second := map[string]any{"id": "two", "title": "已选乙", "body": "  "}
+	first := map[string]any{"id": "one", "title": "已选甲", "body": "第一条正文。导出格式待确认。\n\n## 待确认\n- 导出路径", "criteria": "旧候选的验收条件"}
+	second := map[string]any{"id": "two", "title": "已选乙", "body": "待确认：导出什么？"}
 	action := map[string]any{"op": "aiCandidateSubmit", "project": id, "chatSession": "existing-draft", "items": []any{first, second}}
 	if _, err := service.Mutate(action, nil); err == nil {
 		t.Fatal("submitted a candidate without a body")
@@ -51,7 +51,8 @@ func TestAIChatSubmissionAtomicAndIdempotent(t *testing.T) {
 		t.Fatal("retry did not return the same two receipts")
 	}
 	if firstReceipt := coreMap(receipts["existing-draft/one"]); firstReceipt["number"] != "REQ-001" ||
-		coreFind(coreList(saved["items"]), firstReceipt["id"])["body"] != "第一条正文" {
+		coreFind(coreList(saved["items"]), firstReceipt["id"])["body"] != "第一条正文。" ||
+		len(coreList(coreFind(coreList(saved["items"]), firstReceipt["id"])["criteria"])) != 0 {
 		t.Fatal("retry changed the first requirement")
 	}
 }
@@ -109,12 +110,45 @@ func TestRevertDraftScheduledItem(t *testing.T) {
 	coreTestApply(t, s, map[string]any{"op": "item", "project": p["id"], "body": "排期需求"})
 	i := coreMap(coreList(p["items"])[0])
 	coreTestApply(t, s, map[string]any{"op": "generate", "project": p["id"], "ids": []any{i["id"]}})
-	if ScheduledBatch(p, i) == nil {
+	first := ScheduledBatch(p, i)
+	if first == nil {
 		t.Fatal("item not scheduled")
 	}
-	coreTestApply(t, s, map[string]any{"op": "revert", "project": p["id"], "id": i["id"]})
+	coreTestApply(t, s, map[string]any{"op": "revert", "project": p["id"], "id": i["id"], "destination": "schedule"})
+	if next := ScheduledBatch(p, i); i["status"] != "ready" || next == nil || next["id"] == first["id"] {
+		t.Fatal("return did not create a new schedule")
+	}
+	coreTestApply(t, s, map[string]any{"op": "revert", "project": p["id"], "id": i["id"], "destination": "pool"})
 	if i["status"] != "ready" || ScheduledBatch(p, i) != nil {
 		t.Fatal("item still scheduled after revert")
+	}
+}
+
+func TestReleaseChatTaskCreatesFreshSchedule(t *testing.T) {
+	for _, claimed := range []bool{false, true} {
+		s, p := coreTestState()
+		pid := p["id"]
+		coreTestApply(t, s, map[string]any{"op": "item", "project": pid, "body": "释放任务"})
+		i := coreMap(coreList(p["items"])[0])
+		id := i["id"]
+		coreTestApply(t, s, map[string]any{"op": "generate", "project": pid, "ids": []any{id}})
+		batch := ScheduledBatch(p, i)
+		claim := map[string]any{"id": id, "version": i["version"], "batchId": batch["id"], "hash": batch["hash"]}
+		const run = "83ab567e-4d9c-42da-a07e-3a03dffda3c2"
+		a := map[string]any{"op": "executionRelease", "project": pid, "id": id, "destination": "schedule"}
+		if claimed {
+			coreTestApply(t, s, map[string]any{"op": "executionClaim", "project": pid, "run": run, "client": "codex", "claims": []any{claim}})
+			a["run"] = run
+		} else {
+			a["assignmentBatch"] = batch["id"]
+		}
+		coreTestApply(t, s, a)
+		if next := ScheduledBatch(p, i); next == nil || next["id"] == batch["id"] || ActiveAIExecution(i) != nil {
+			t.Fatalf("release did not replace the assignment: claimed=%v", claimed)
+		}
+		if err := Apply(s, map[string]any{"op": "complete", "project": pid, "id": id, "run": run, "batch": batch["id"], "version": i["version"]}); err == nil {
+			t.Fatal("released run submitted completion")
+		}
 	}
 }
 
@@ -179,15 +213,14 @@ func TestCoreRequirementLifecycle(t *testing.T) {
 	if i["status"] != "pending_verification" {
 		t.Fatal(i)
 	}
-	coreTestApply(t, s, map[string]any{"op": "verify", "project": id, "id": iid, "pass": false, "note": "退出未实现"})
+	coreTestApply(t, s, map[string]any{"op": "verify", "project": id, "id": iid, "pass": false, "note": "退出未实现", "destination": "schedule"})
 	if coreNum(i["version"]) != 2 || i["status"] != "ready" {
 		t.Fatal(i)
 	}
 	if err := Apply(s, map[string]any{"op": "complete", "project": id, "id": iid, "batch": b["id"], "version": int64(1)}); err == nil {
 		t.Fatal("stale batch completed")
 	}
-	coreTestApply(t, s, map[string]any{"op": "generate", "project": id, "ids": []any{iid}})
-	b = coreMap(coreList(p["batches"])[0])
+	b = ScheduledBatch(p, i)
 	if !strings.Contains(coreString(b["text"]), "退出未实现") {
 		t.Fatal("failed verification missing")
 	}
@@ -200,8 +233,8 @@ func TestCoreRequirementLifecycle(t *testing.T) {
 	if i["status"] != "archived" || !coreTruthy(i["archived"]) || len(UnresolvedFailures(i)) != 0 {
 		t.Fatal(i)
 	}
-	coreTestApply(t, s, map[string]any{"op": "regress", "project": id, "id": iid, "note": "回归问题"})
-	if i["status"] != "ready" || coreNum(i["version"]) != 3 || len(UnresolvedFailures(i)) != 1 {
+	coreTestApply(t, s, map[string]any{"op": "regress", "project": id, "id": iid, "note": "回归问题", "destination": "schedule"})
+	if i["status"] != "ready" || coreNum(i["version"]) != 3 || len(UnresolvedFailures(i)) != 1 || ScheduledBatch(p, i) == nil {
 		t.Fatal(i)
 	}
 	if len(coreList(i["flowEvents"])) < 8 {

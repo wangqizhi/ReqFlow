@@ -35,6 +35,7 @@ export interface ChatFlowPanelProps {
   onScheduleItems(ids: string[]): Promise<boolean> | void;
   onSubmitVerify(item: Item): void;
   onRevertItem(item: Item): void;
+  onReleaseItems(items: Item[]): void;
   onVerifyPass(item: Item): void;
   onVerifyFail(item: Item): void;
   onReopenArchived(item: Item): void;
@@ -73,13 +74,14 @@ export function defaultOpenStage(project: Project, agentSession?: AgentSession):
 export function ChatFlowPanel({
   project, agentSession, busy, highlightItemId, onClearHighlight,
   onOpenProjectSettings, onOpenDetail, onOpenEditModal, onScheduleItems,
-  onSubmitVerify, onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived,
+  onSubmitVerify, onRevertItem, onReleaseItems, onVerifyPass, onVerifyFail, onReopenArchived,
   onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
   const [query, setQuery] = useState('');
   const [openStage, setOpenStage] = useState<StageKey | null>(() => defaultOpenStage(project, agentSession));
   const [archivedLimit, setArchivedLimit] = useState(12);
   const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([]);
+  const [selectedReleaseIds, setSelectedReleaseIds] = useState<string[]>([]);
   const lastSelectedRef = useRef<string>('');
   const userToggledRef = useRef(false);
   const prevRedAlertRef = useRef<StageKey | null>(redAlertStage(project, agentSession));
@@ -94,6 +96,7 @@ export function ChatFlowPanel({
     prevRedAlertRef.current = nextAlert;
     setArchivedLimit(12);
     setSelectedPoolIds([]);
+    setSelectedReleaseIds([]);
     lastSelectedRef.current = '';
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
@@ -164,6 +167,14 @@ export function ChatFlowPanel({
 
   const stagesRef = useRef(stages);
   stagesRef.current = stages;
+  const executingItems = stages.schedule.filter(item => itemExecuting(item, agentSession, project));
+  const selectedReleaseItems = executingItems.filter(item => selectedReleaseIds.includes(item.id));
+  useEffect(() => {
+    setSelectedReleaseIds(prev => {
+      const next = prev.filter(id => project.items.some(item => item.id === id && itemExecuting(item, agentSession, project)));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [project, agentSession]);
 
   // REQ-397：仅在 highlightItemId 变化时定位并展开对应栏目；避免父组件重渲染导致定时器重置、反复强开归档栏目
   useEffect(() => {
@@ -278,7 +289,7 @@ export function ChatFlowPanel({
           const isCollapsed = openStage !== key;
           const shown = key === 'archived' ? list.slice(0, archivedLimit) : list;
           const isEmpty = list.length === 0;
-          const executing = key === 'schedule' ? list.filter(item => itemExecuting(item, agentSession, project)).length : 0;
+          const executing = key === 'schedule' ? executingItems.length : 0;
           const waiting = list.length - executing;
           const verifyPublished = key === 'verify' && pendingVerificationPublished(project);
           return (
@@ -385,6 +396,19 @@ export function ChatFlowPanel({
 
               {!isCollapsed && (
                 <div className="chat-flow-stage-body">
+                  {key === 'schedule' && executing > 0 && (
+                    <div className="chat-flow-batch-bar chat-flow-release-bar">
+                      <label className="chat-flow-select-all">
+                        <input type="checkbox" checked={selectedReleaseItems.length === executing} disabled={busy}
+                          onChange={e => setSelectedReleaseIds(e.target.checked ? executingItems.map(item => item.id) : [])} />
+                        全选执行中
+                      </label>
+                      <button type="button" className="btn sm" disabled={busy || !selectedReleaseItems.length}
+                        onClick={() => onReleaseItems(selectedReleaseItems)}>
+                        批量释放{selectedReleaseItems.length > 0 && ` · ${selectedReleaseItems.length}`}
+                      </button>
+                    </div>
+                  )}
                   {isEmpty ? (
                     <p className="chat-flow-empty">{keyword ? '无匹配条目' : emptyHint}</p>
                   ) : (
@@ -423,6 +447,14 @@ export function ChatFlowPanel({
                                   }}
                                   onChange={() => { /* controlled via onClick for Shift range selection */ }}
                                 />
+                              )}
+                              {key === 'schedule' && isExec && (
+                                <input type="checkbox" className="chat-flow-check" aria-label={`选择释放 ${item.number}`}
+                                  checked={selectedReleaseIds.includes(item.id)} disabled={busy}
+                                  onChange={e => {
+                                    const checked = e.target.checked;
+                                    setSelectedReleaseIds(prev => checked ? [...prev, item.id] : prev.filter(id => id !== item.id));
+                                  }} />
                               )}
                               <code>{item.number}</code>
                               <span className={`badge ${item.type}`}>{TYPE_LABELS[item.type] || item.type}</span>
@@ -475,15 +507,20 @@ export function ChatFlowPanel({
                                     disabled={busy}
                                     onClick={() => onRevertItem(item)}
                                   >
-                                    退回
+                                    退回需求池
                                   </button>
                                 </>
                               )}
                               {key === 'schedule' && isExec && (
-                                <span className="chat-flow-exec-note" title={execAgentLabel}>
-                                  <RefreshCw size={11} className="terminal-loading-spinner" />
-                                  {execAgentLabel}
-                                </span>
+                                <>
+                                  <span className="chat-flow-exec-note" title={execAgentLabel}>
+                                    <RefreshCw size={11} className="terminal-loading-spinner" />
+                                    {execAgentLabel}
+                                  </span>
+                                  <button type="button" className="btn sm" disabled={busy} onClick={() => onReleaseItems([item])}>
+                                    释放任务
+                                  </button>
+                                </>
                               )}
                               {key === 'verify' && (
                                 <>

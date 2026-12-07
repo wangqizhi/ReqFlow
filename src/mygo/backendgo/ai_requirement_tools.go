@@ -81,8 +81,7 @@ func aiRequirementToolDefinition(anthropic bool) map[string]any {
 	        "title":{"type":"string"},
 	        "body":{"type":"string"},
 	        "type":{"type":"string","enum":["feature","improvement","bug"]},
-	        "priority":{"type":"string","enum":["P0","P1","P2"]},
-	        "criteria":{"type":"array","items":{"type":"string"}}
+	        "priority":{"type":"string","enum":["P0","P1","P2"]}
 	      }
 	    }}
 	  }
@@ -457,6 +456,9 @@ func applyAIRequirementChanges(drafts, changes []any) ([]any, error) {
 						input[field] = value
 					}
 				}
+			}
+			if !coreHas(input, "criteria") {
+				input["criteria"] = []any{}
 			}
 			draft, err := normalizeAIRequirementDraft(input)
 			if err != nil {

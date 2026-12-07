@@ -113,7 +113,6 @@ function CandidateEditor({ candidate, focus, editingDisabled, disabled, update, 
       <div className="segmented" role="group" aria-label="需求类型">{Object.entries(candidateKinds).map(([value, label], index) => <button type="button" data-field={index ? undefined : 'type'} className={item.type === value ? 'on' : ''} aria-pressed={item.type === value} disabled={editingDisabled} key={value} onClick={() => update(item.id, { type: value })}>{label}</button>)}</div>
       <div className="segmented" role="group" aria-label="优先级">{candidatePriorities.map((value, index) => <button type="button" data-field={index ? undefined : 'priority'} className={item.priority === value ? 'on' : ''} aria-pressed={item.priority === value} disabled={editingDisabled} key={value} onClick={() => update(item.id, { priority: value })}>{value}</button>)}</div>
     </div>
-    <label className="field">验收条件<textarea data-field="criteria" rows={3} value={item.criteria.join('\n')} readOnly={editingDisabled} onChange={e => update(item.id, { criteria: e.target.value.split('\n') })} /></label>
     {reviews?.slice().reverse().map(change => <Review key={change.id} candidate={candidate} review={change} disabled={editingDisabled}
       resolve={(resolution, field) => review(item.id, change.id, resolution, field)} />)}
   </div>;
