@@ -6,6 +6,7 @@ import { ExternalLink, Copy } from './icons';
 import { AGENT_MENTION, useAssignSetting } from './assignment';
 import { useTerminalSetting } from './publish-terminal';
 import { usageAgents, type useAgentUsageSettings } from './agent-usage';
+import { AgentLaunchFields, launchAgents, useAgentLaunch } from './agent-launch';
 
 // 实验室：通过深链调起 Codex 窗口
 const LAB_AGENTS = [
@@ -40,6 +41,8 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
   const [terminalEnabled, setTerminalEnabled] = useTerminalSetting();
   // REQ-207：实验室「指派」开关，控制「提交验证」弹窗是否显示指派浮层
   const [assignEnabled, setAssignEnabled] = useAssignSetting();
+  // REQ-405：Codex 与 Antigravity (agy) 指派时可指定模型与思考等级，留空遵从 CLI 配置。
+  const agentLaunch = useAgentLaunch(tab === 'agents');
   const [enabled, setEnabled] = useState<string[]>([]), [agents, setAgents] = useState<LocalAgent[]>([]), [busy, setBusy] = useState(false), [error, setError] = useState(''), [loaded, setLoaded] = useState(false);
   const [detecting, setDetecting] = useState(false), [probedAt, setProbedAt] = useState(0), [probeError, setProbeError] = useState('');
   const [labBusyId, setLabBusyId] = useState(''), [labStatus, setLabStatus] = useState(''), [labError, setLabError] = useState('');
@@ -83,7 +86,7 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [tab, runDetect]);
-  async function detect() { if (detecting || !bridge.detectLocalAgents) return; await runDetect(true); }
+  async function detect() { if (detecting || !bridge.detectLocalAgents) return; agentLaunch.refreshModels(); await runDetect(true); }
   async function install(id: string) {
     if (busy) return; setBusy(true); setError('');
     try { const r = await bridge.installLocalAgent?.(id); if (!r?.ok) throw Error(r?.error || '安装仅 Go 桌面版可用'); await runDetect(true); }
@@ -105,7 +108,7 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
   return <section className="mods-page" aria-label="插件 / Agent 设置">
       <header className="settings-page-head"><div className="eyebrow">SETTINGS</div><h1>{modsSettingTabs.find(([id]) => id === tab)?.[1]}</h1><p>管理本地 Agent、Server Agent 与实验功能；接入说明见「帮助 → 插件 / MOD 说明」</p></header>
       {tab === 'server' ? <div className="local-agent-body"><ServerAgentPage notify={notify} /></div> : tab === 'agents' ? <div className="local-agent-body">
-        <p className="settings-hint">打开本页会自动检测系统里的 Agent 是否已安装、版本是否需要更新；结果缓存 5 分钟，窗口重新获得焦点或点击「重新检测」会刷新。配置后可以在「提交验证」弹窗中指派（需先在实验室打开「指派」）。Codex 默认可指派；其他 Agent 在此开启后出现在指派选项中。</p>
+        <p className="settings-hint">打开本页会自动检测系统里的 Agent 是否已安装、版本是否需要更新；结果缓存 5 分钟，窗口重新获得焦点或点击「重新检测」会刷新。配置后可以在「提交验证」弹窗中指派（需先在实验室打开「指派」）。Codex 默认可指派；其他 Agent 在此开启后出现在指派选项中。Codex 与 Antigravity (agy) 可指定指派时使用的模型与思考等级，留空遵从 CLI 配置。</p>
         <div className="settings-actions">
           <button className="btn" disabled={detecting || !bridge.detectLocalAgents} onClick={() => void detect()}>{detecting ? '检测中…' : '重新检测'}</button>
         </div>
@@ -113,6 +116,7 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
         {error && <p role="alert">{error}</p>}
         {probeError && <p role="alert">{probeError}</p>}
         {agentUsage.error && <p role="alert">{agentUsage.error}</p>}
+        {agentLaunch.error && <p role="alert">{agentLaunch.error}</p>}
         {AGENT_CATALOG.map(([id, name, pkg]) => {
           const agent = agents.find(a => a.id === id);
           const state = agent ? (agent.installed ? '已安装 · ' + (agent.version || '版本未知') : '未检测到可用安装') : (detecting ? '检测中…' : '尚未检测');
@@ -130,6 +134,7 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
             </div>
             <p className="agent-status">{state}</p>
             {detail && <p className="settings-hint">{detail}</p>}
+            {launchAgents.includes(id) && <AgentLaunchFields agent={id} name={name} launch={agentLaunch} />}
             {id === 'zcode' && observingUsage && <>
               <div className="settings-actions">
                 <span id="zcode-usage-region">套餐地区</span>

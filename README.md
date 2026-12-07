@@ -51,7 +51,7 @@ ReqFlow 2.0 是面向个人开发者的 Windows 桌面工作台，使用 Go/MyGO
 - **Git 面板**：初始化仓库、查看变动、暂存、提交、管理分支，以及 Pull/Push。AI 可根据实际暂存 diff 生成提交文案。Git 功能需要本机安装 Git。
 - **远程仓库与备份**：支持配置仓库地址、分支及 SSH Key 路径，测试连接，以及将工作区数据备份到远程仓库。
 - **Agent 对接**：提供 Codex、ZCode、Pi、OpenCode、Claude Code、DeepSeek Harness 和 Antigravity 插件，用当前项目目录匹配需求，并将实现结果转入待验证。Local Agent 实验室打开即主动检测系统里的 Agent 是否安装与版本是否落后。
-- **Agent 指派**：支持一次选择一条或多条排期需求，终端按任务文件列出的需求 ID 限定领取范围。未被领取的需求退回需求池后，会从旧会话的「执行中」列表移除。
+- **Agent 指派**：支持一次选择一条或多条排期需求，终端按任务文件列出的需求 ID 限定领取范围。未被领取的需求退回需求池后，会从旧会话的「执行中」列表移除。Codex 与 Antigravity (agy) 可在「设置 → Local Agent」指定指派时使用的模型与思考等级，留空遵从 CLI 配置；Codex 的模型来自本机模型缓存，Antigravity 的模型来自 `agy models`，思考等级随所选模型支持的范围显示。
 
 远程目录在新建项目或浏览项目时连接，使用本机 OpenSSH 默认密钥/SSH Agent，服务器需启用 SFTP；首次连接前请在终端核对主机指纹并加入 known_hosts。目前远程文件提供只读预览，不执行远程 Git、发布或 Agent 派发。远程项目位于「协作项目」下方，连接检查失败时显示红色断线标识。远程 Agent 后续接入见 [设计讨论稿](docs/remote-agent-execution-design.md)。
 

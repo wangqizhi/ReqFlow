@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"github.com/UserExistsError/conpty"
 	"golang.org/x/sys/windows"
+	"strings"
 	"sync"
 	"syscall"
 	"unicode/utf16"
@@ -53,7 +54,7 @@ func containAgentProcess(cmd *exec.Cmd) (func(), error) {
 	return cleanup, nil
 }
 
-func startAgentPTY(root, agent, prompt string) (agentPTY, error) {
+func startAgentPTY(root, agent, prompt string, options agentLaunchOptions) (agentPTY, error) {
 	// An encoded script passes the prompt as data, including quotes/newlines, and
 	// invokes npm's .ps1 shim without interpolating any requirement into code.
 	// Codex starts with danger-full-access so the assigned session keeps full
@@ -68,11 +69,12 @@ func startAgentPTY(root, agent, prompt string) (agentPTY, error) {
 	// headless profile through the embedded chat client instead.
 	// Antigravity (agy) starts in interactive mode with full permissions and
 	// non-workspace access so the assigned session can execute without sandbox blocks.
+	// REQ-405：Codex 与 agy 在固定参数之后接收 $o 中的模型与思考等级。
 	invocations := map[string]string{
-		"codex":       "& codex --no-alt-screen --sandbox danger-full-access $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+		"codex":       "& codex --no-alt-screen --sandbox danger-full-access @o $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
 		"pi":          "$a=@('--approve'); try { if ((& pi --help 2>&1 | Out-String) -match '--tui-mode') { $a=@('--tui-mode','regular')+$a } } catch {}; & pi @a -- $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
 		"claude-code": "& claude --dangerously-skip-permissions $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
-		"agy":         "& agy --dangerously-skip-permissions --sandbox=false --mode=accept-edits --settings '{\\\"allowNonWorkspaceAccess\\\":true}' --prompt-interactive $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+		"agy":         "& agy --dangerously-skip-permissions --sandbox=false --mode=accept-edits --settings '{\\\"allowNonWorkspaceAccess\\\":true}' --prompt-interactive @o $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
 	}
 	invocation, ok := invocations[agent]
 	if !ok {
@@ -95,7 +97,13 @@ func startAgentPTY(root, agent, prompt string) (agentPTY, error) {
 	file.Close()
 	// Keep arbitrarily long requirement text out of the Windows command line.
 	encodedPrompt := base64.StdEncoding.EncodeToString([]byte("请读取 UTF-8 任务文件，使用 ReqFlow Agent 按文件列出的需求 ID 限定领取范围，并执行本次成功领取的全部需求。完成后逐条回写待验证。任务文件：" + name))
-	script := "$ErrorActionPreference='Stop'; $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encodedPrompt + "')); " + invocation
+	// 模型与思考等级已通过白名单校验，仍按 PowerShell 字面量写入，不拼接进命令行。
+	launch := agentLaunchArgs(agent, options)
+	quoted := make([]string, len(launch))
+	for i, arg := range launch {
+		quoted[i] = "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+	}
+	script := "$ErrorActionPreference='Stop'; $o=@(" + strings.Join(quoted, ",") + "); $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encodedPrompt + "')); " + invocation
 	units := utf16.Encode([]rune(script))
 	raw := make([]byte, len(units)*2)
 	for i, u := range units {

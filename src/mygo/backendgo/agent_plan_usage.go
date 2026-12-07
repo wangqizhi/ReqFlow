@@ -441,14 +441,22 @@ func (p deepSeekUsagePayload) lines() []agentUsageLine {
 	return lines
 }
 
-func readAgyAgentUsage(ctx context.Context) ([]agentUsageLine, error) {
+func resolveAgyCLI() (string, error) {
 	path, err := exec.LookPath("agy")
 	if err != nil && runtime.GOOS == "windows" {
 		path = filepath.Join(os.Getenv("LOCALAPPDATA"), "agy", "bin", "agy.exe")
 		_, err = os.Stat(path)
 	}
 	if err != nil {
-		return nil, errors.New("未找到 agy，请安装并登录 Antigravity CLI")
+		return "", errors.New("未找到 agy，请安装并登录 Antigravity CLI")
+	}
+	return path, nil
+}
+
+func readAgyAgentUsage(ctx context.Context) ([]agentUsageLine, error) {
+	path, err := resolveAgyCLI()
+	if err != nil {
+		return nil, err
 	}
 	cmd := providerCommand(ctx, path, []string{"-p", "/usage", "--output-format", "json"})
 	cmd.Dir = os.TempDir()

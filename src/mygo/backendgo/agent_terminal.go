@@ -151,6 +151,8 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 		if !enabled {
 			return nil, errors.New("请先在 Local Agent 配置中开启 " + agentTerminalLabel(agent))
 		}
+		// 模型与思考等级按 Local Agent 中的设置传入，仅 Codex 与 Antigravity (agy) 支持。
+		launch := b.readAgentLaunchOptions()
 		p, err := b.desktopProject(project)
 		if err != nil {
 			return nil, err
@@ -239,7 +241,7 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 		} else if agent == "dsh" {
 			pty, err = startDshChatPTY(root, prompt, coreString(p["name"]))
 		} else {
-			pty, err = startAgentPTY(root, agent, prompt)
+			pty, err = startAgentPTY(root, agent, prompt, launch[agent])
 		}
 		if err != nil {
 			return nil, err

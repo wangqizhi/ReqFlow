@@ -16,6 +16,11 @@ import (
 // Exercise the real ConPTY + PowerShell bridge with a local CLI fixture. This
 // never contacts Codex or pi and starts no other Agent against the repository.
 func runInteractiveAgentTerminal(t *testing.T, agent string, wantArgs []string, batch bool) {
+	runInteractiveAgentTerminalWithLaunch(t, agent, wantArgs, batch, nil)
+}
+
+// launch 为写入 agent-launch.json 的模型与思考等级，nil 表示全部遵从 CLI 配置。
+func runInteractiveAgentTerminalWithLaunch(t *testing.T, agent string, wantArgs []string, batch bool, launch any) {
 	root, bin := t.TempDir(), t.TempDir()
 	// REQ-216：Agent 标识与命令行不一定相同（claude-code → claude），
 	// fixture 以实际命令名注册本地脚本，避免误用本机已安装的同名 CLI。
@@ -36,6 +41,12 @@ $value=Read-Host 'message'
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	b := NewBackend(t.TempDir(), root, "test")
+	if launch != nil {
+		// Codex 默认可指派，下面首次 agent:start 就会建立会话，启动选项须先落盘。
+		if err := desktopAtomicJSON(filepath.Join(b.DataDir, "agent-launch.json"), launch); err != nil {
+			t.Fatal(err)
+		}
+	}
 	state := coreTestGet(t, b.Workspace)
 	pid := coreMap(coreList(coreMap(state["state"])["projects"])[0])["id"]
 	mutate := func(a map[string]any) map[string]any {
@@ -127,6 +138,9 @@ $value=Read-Host 'message'
 	if !strings.Contains(output, "需求 ID 限定领取范围") || strings.Contains(output, "单条需求") {
 		t.Fatal("terminal startup did not use the assigned task scope", output)
 	}
+	if launch == nil && strings.Contains(output, "--model|") {
+		t.Fatal("launch options passed without settings", output)
+	}
 	if strings.Contains(output, "excluded-task") {
 		t.Fatal(output)
 	}
@@ -175,6 +189,13 @@ func TestInteractiveClaudeCodeTerminal(t *testing.T) {
 func TestInteractiveAgyTerminal(t *testing.T) {
 	// REQ-330：Antigravity (agy) 以完整权限与交互模式启动。
 	runInteractiveAgentTerminal(t, "agy", []string{"--dangerously-skip-permissions", "--sandbox=false", "--mode=accept-edits", "--prompt-interactive"}, false)
+}
+
+func TestLaunchOptionsReachCodexAndAgyTerminal(t *testing.T) {
+	// REQ-405：指派终端按 Local Agent 中设置的模型与思考等级启动，参数位于任务提示之前。
+	launch := map[string]any{"codex": map[string]any{"model": "test-model", "effort": "high"}, "agy": map[string]any{"model": "test-model", "effort": "high"}}
+	runInteractiveAgentTerminalWithLaunch(t, "codex", []string{"--model|test-model|-c|model_reasoning_effort=high|"}, false, launch)
+	runInteractiveAgentTerminalWithLaunch(t, "agy", []string{"--prompt-interactive|--model|test-model|--effort|high|"}, false, launch)
 }
 
 func TestDshChatInvocation(t *testing.T) {

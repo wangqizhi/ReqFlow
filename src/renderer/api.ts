@@ -4,7 +4,7 @@
 //   领域规则直接复用 src/core/domain.ts，与主进程行为一致。
 
 import { apply, makeProject, normalizeWorkspace, mutationProjectIds, projectConcurrencyToken, type Workspace } from '../core/domain';
-import { validateAISettings, type AISettings, type AIRequestLog, type AICLIStatus } from '../core/ai';
+import { validateAISettings, type AISettings, type AIRequestLog, type AICLIStatus, type AICLIModel } from '../core/ai';
 import pkg from '../../package.json';
 import type { AIDraft } from '../core/ai';
 import type { BackupSettings, BackupStatus, RemoteSettings } from '../core/remote';
@@ -100,6 +100,11 @@ export type AgentUsageLine = { label: string; group?: string; remainingPercent?:
 type AgentUsageFailure = { ok: false; error: string };
 type AgentUsageSettingsResult = { ok: true; settings: AgentUsageSettings } | AgentUsageFailure;
 type AgentUsageResult = { ok: true; lines: AgentUsageLine[] } | AgentUsageFailure;
+/** 指派终端的启动选项（REQ-405）：留空的项不传参，遵从 CLI 自身配置。 */
+export type AgentLaunchOptions = Record<string, { model?: string; effort?: string }>;
+export type AgentLaunchPatch = { agent: string; model: string; effort: string };
+type AgentLaunchResult = { ok: true; options: AgentLaunchOptions } | { ok: false; error: string };
+type AgentModelsResult = { ok: true; models: AICLIModel[]; note: string } | { ok: false; error: string };
 export type PublishSession = { running: boolean; step: string; startedAt: number; endedAt?: number; revision: number; result: { ok: boolean; output: string; error?: string } | null };
 export type TerminalSession = Omit<PublishSession, 'result'> & { project: string; projectId?: string; idle?: boolean; result: { ok: boolean; error?: string } | null };
 export type TerminalPeer = { runId: string; agent?: string };
@@ -142,6 +147,9 @@ export interface ReqFlowBridge {
   getAgentUsage?(id: string): Promise<AgentUsageResult>;
   getAgentUsageProviders?(): Promise<{ ok: true; providers: AgentUsageProvider[] } | AgentUsageFailure>;
   getProviderUsage?(id: string): Promise<AgentUsageResult>;
+  getAgentLaunchOptions?(): Promise<AgentLaunchResult>;
+  saveAgentLaunchOptions?(patch: AgentLaunchPatch): Promise<AgentLaunchResult>;
+  getAgentModels?(agent: string): Promise<AgentModelsResult>;
   installLocalAgent?(id: string): Promise<{ ok: boolean; error?: string }>;
   detectLocalAgents?(): Promise<{ ok: boolean; agents?: LocalAgent[]; error?: string }>;
   updateState?(): Promise<UpdateState>;
@@ -378,6 +386,9 @@ function createMockBridge(): ReqFlowBridge {
     version = v;
     localStorage.setItem(MOCK_KEY, JSON.stringify({ state, version: v }));
   };
+  const mockLaunchOptions = (): AgentLaunchOptions => {
+    try { return JSON.parse(localStorage.getItem('reqflow-agent-launch') || '{}'); } catch { return {}; }
+  };
   return {
     async getAISettings() {
       try { return { ok: true, settings: validateAISettings(JSON.parse(localStorage.getItem('reqflow-ai-settings') || '{"provider":"","url":"","apiKey":""}')) }; }
@@ -402,6 +413,19 @@ function createMockBridge(): ReqFlowBridge {
     },
     async getProviderUsage(id: string) {
       return id === 'preview' ? { ok: true, lines: [{ label: '余额', detail: '37.67 CNY' }] } : { ok: false, error: '此配置未开启用量观测' };
+    },
+    // 模型与思考等级（REQ-405）：浏览器预览返回示例模型，用于检查 Local Agent 卡片布局。
+    async getAgentLaunchOptions() { return { ok: true, options: mockLaunchOptions() }; },
+    async saveAgentLaunchOptions(patch: AgentLaunchPatch) {
+      const options = { ...mockLaunchOptions(), [patch.agent]: { model: patch.model, effort: patch.effort } };
+      localStorage.setItem('reqflow-agent-launch', JSON.stringify(options));
+      return { ok: true, options };
+    },
+    async getAgentModels(agent: string) {
+      const models: AICLIModel[] = agent === 'agy'
+        ? [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', reasoningEfforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', reasoningEfforts: ['low', 'medium', 'high'] }, { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', reasoningEfforts: ['low', 'medium', 'high'] }, { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' }]
+        : [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] }, { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', reasoningEfforts: ['low', 'medium', 'high'] }];
+      return { ok: true, models, note: agent === 'agy' ? '来自 Antigravity 本机可用模型列表；手工填写请使用不带思考等级后缀的模型 ID。' : '来自 Codex 本地模型缓存；可手工填写。' };
     },
     async getShortcutSettings() {
       try {

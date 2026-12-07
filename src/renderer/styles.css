@@ -461,8 +461,8 @@ input[type="radio"] { accent-color: var(--accent); cursor: pointer; }
 .assign-row-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .assign-row-actions .btn { white-space: nowrap; flex-shrink: 0; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 13px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
-.field input, .field textarea, .field select { border: 1px solid var(--line-2); border-radius: 8px; padding: 9px 11px; font-size: 14px; font-weight: 400; background: var(--field-bg); resize: vertical; }
-.field input:focus, .field textarea:focus, .field select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.field input, .field textarea, .field select, .agent-launch-picker > input { border: 1px solid var(--line-2); border-radius: 8px; padding: 9px 11px; font-size: 14px; font-weight: 400; background: var(--field-bg); resize: vertical; }
+.field input:focus, .field textarea:focus, .field select:focus, .agent-launch-picker > input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
 .field.inline { flex-direction: row; align-items: center; gap: 10px; margin-bottom: 0; }
 .field.inline > span { font-weight: 600; }
 .choice-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 13px; }
@@ -1827,6 +1827,14 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .mode-switch-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .agent-card-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+/* REQ-405：Local Agent 卡片内的模型与思考等级，标签在左、控件在右。 */
+.agent-launch { display: flex; flex-direction: column; gap: 12px; margin: 4px 0 16px; }
+.agent-launch-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.agent-launch-label { flex: 0 0 56px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.agent-launch-picker { display: flex; flex: 1; min-width: 0; gap: 8px; margin: 0; }
+.agent-launch-picker > input { flex: 1; min-width: 0; }
+.agent-launch-picker .cli-model-list { width: 100%; }
+.agent-launch .settings-hint { margin: 0; }
 .agent-usage { position: relative; display: flex; align-items: center; }
 .agent-usage-toggle.on { color: var(--accent-dark); background: var(--accent-soft); }
 .agent-usage-panel {
