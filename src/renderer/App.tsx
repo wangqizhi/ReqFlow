@@ -36,6 +36,7 @@ import { executorLabel, useLocalAgents, useAssignSetting, agentName, agentLogOnl
 import { ModsPage, modsSettingTabs } from './mods';
 const allSettingsTabs: readonly (readonly [string, string])[] = [...settingsTabs, ...modsSettingTabs];
 import { StatsPanel } from './stats-panel';
+import { createTaskCompletionAlertState, detectNewAgentCompletions } from './task-completion-alert';
 import { localDate, matchesSchedule } from '../core/dates';
 import { AIConsole, aiConsole, useAIConsole } from './ai-console';
 import { continuePrompt, itemExecuting, sessionOwnsItem, stalledSessionItems, type AgentSession } from './agent-session';
@@ -792,9 +793,9 @@ export default function App() {
   }
 
   // 执行发布脚本（REQ-070）：运行项目目录下的 publish 脚本，完成后弹窗展示输出（含产物位置）
-  async function runPublish(project = p, script = publishScript) {
-    if (!project?.dir || !script || publishingIds.current.has(project.id)) return;
-    if (!bridge.runPublish) { notify('发布仅桌面版支持（浏览器预览无本地脚本访问）', 'err'); return; }
+  async function runPublish(project = p, script = publishScript): Promise<{ ok: boolean; output: string; error?: string } | undefined> {
+    if (!project?.dir || !script || publishingIds.current.has(project.id)) return undefined;
+    if (!bridge.runPublish) { notify('发布仅桌面版支持（浏览器预览无本地脚本访问）', 'err'); return undefined; }
     setPublishConfirm(false);
     const controller = new AbortController();
     publishControllers.current.set(project.id, controller);
@@ -806,6 +807,7 @@ export default function App() {
       (!!previousPublish?.terminalOpen && !detachedTerminals[previousPublish.terminalRunId || '']) || (project.id === p?.id && aiConsoleState.open);
     if (terminalRunId && wasOpen) setTerminalTabs(tabs => ({ ...tabs, [project.id]: 'publish' }));
     update({ running: true, idle: false, step: '', result: null, resultDismissed: false, startedAt: Date.now(), endedAt: undefined, terminalRunId, terminalOpen: wasOpen, terminalProject: project.name, canStop: false, stopping: false });
+    let finalResult: { ok: boolean; output: string; error?: string } | undefined;
     try {
       const prepared = await bridge.preparePublish?.(project.dir!, script, terminalRunId);
       if (prepared && !prepared.ok) throw Error(prepared.error || '无法准备发布任务');
@@ -814,12 +816,14 @@ export default function App() {
         if (controller.signal.aborted) throw Error('发布已中断');
         update({ step });
       }, terminalRunId);
-      update({ result: { ok: !!r.ok, output: r.output || '', error: r.error } });
+      finalResult = { ok: !!r.ok, output: r.output || '', error: r.error };
+      update({ result: finalResult });
       if (r.warning) notify(r.warning, 'err');
       // REQ-110：整个发布流程结束时上报，窗口不在最前端时由主进程弹系统通知
       void bridge.publishNotice?.({ ok: !!r.ok, project: project.name, detail: r.ok ? '发布脚本已执行完毕，产物位置见应用内发布输出。' : r.error || '发布脚本执行失败' });
     } catch (e: any) {
-      update({ result: { ok: false, output: '', error: e?.message || '执行发布脚本失败' } });
+      finalResult = { ok: false, output: '', error: e?.message || '执行发布脚本失败' };
+      update({ result: finalResult });
       void bridge.publishNotice?.({ ok: false, project: project.name, detail: e?.message || '发布流程执行失败' });
     } finally {
       await bridge.stopPublish?.(terminalRunId).catch(() => {});
@@ -828,6 +832,7 @@ export default function App() {
       update({ running: false, step: '', endedAt: Date.now(), canStop: false, stopping: false });
       void load({ quiet: true });
     }
+    return finalResult;
   }
 
   async function stopPublish() {
@@ -955,6 +960,33 @@ export default function App() {
     const timer = window.setInterval(() => setExecutionClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [executingItems.length, globalExecuting.length, tab]);
+  // REQ-394：存在执行中任务时加快后台轮询，确保应用最小化时任务完成后及时闪烁任务栏图标
+  useEffect(() => {
+    if (!globalExecuting.length) return;
+    const poll = () => { if (!busyRef.current && (!modal || (modal === 'item' && !editing))) void load({ quiet: true }); };
+    const timer = window.setInterval(poll, 5000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [globalExecuting.length > 0, modal, editing]);
+  // REQ-394：Agent 任务首次从「执行中」切换到「待验证」时，最小化/非前台状态下闪烁任务栏图标，恢复/激活后立即停止
+  const taskCompletionAlertRef = useRef(createTaskCompletionAlertState());
+  useEffect(() => {
+    if (!data) return;
+    const completed = detectNewAgentCompletions(taskCompletionAlertRef.current, data, agentSessions);
+    if (completed.length > 0) {
+      void bridge.windowControl?.('flash').catch(() => {});
+    }
+  }, [data, agentSessions]);
+  useEffect(() => {
+    const stopFlash = () => { void bridge.windowControl?.('stopFlash').catch(() => {}); };
+    const onVisibility = () => { if (document.visibilityState === 'visible' && document.hasFocus()) stopFlash(); };
+    window.addEventListener('focus', stopFlash);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', stopFlash);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
   // REQ-205：终端收起后仍轮询会话状态；等待输入时在「执行中」页签红色提醒
   useEffect(() => {
     const collapsed = Object.entries(agentSessions).filter(([, s]) => !s.done);
@@ -964,6 +996,7 @@ export default function App() {
       for (const [projectId, session] of collapsed) {
         void bridge.agentStatus!(session.runId).then(r => {
           if (cancelled || !r?.ok) return;
+          if (r.done) void load({ quiet: true });
           setAgentSessions(previous => previous[projectId]?.runId === session.runId
             ? { ...previous, [projectId]: { ...previous[projectId], needsInput: agentNeedsInput(r.done, r.idleMs), done: !!r.done } }
             : previous);
@@ -1454,6 +1487,24 @@ export default function App() {
     notify('请先在「验证与发布」中配置发布脚本');
   };
 
+  // REQ-395：聊天框发布指令实时检测当前项目的发布配置
+  const detectPublishScriptForChat = async () => {
+    if (!p?.dir) return { script: '', dir: '', ssh: false };
+    if (isSSH(p.dir)) {
+      setPublishScript('');
+      return { script: '', dir: p.dir, ssh: true };
+    }
+    if (p.publishScript !== undefined) {
+      setPublishScript(p.publishScript);
+      return { script: p.publishScript, dir: p.dir, ssh: false };
+    }
+    if (!bridge.detectPublish) return { script: publishScript, dir: p.dir, ssh: false };
+    const r = await bridge.detectPublish(p.dir);
+    const script = r.ok ? (r.script || '') : '';
+    if (r.ok) setPublishScript(script);
+    return { script, dir: p.dir, ssh: false };
+  };
+
   const menuProject = data.projects.find(project => project.id === projectMenu?.id);
   const commandProject = data.projects.find(project => project.id === projectCommand?.id);
   async function handleProjectCommand() {
@@ -1716,7 +1767,13 @@ export default function App() {
             publishScript={publishScript}
             publishing={publishing}
             publishStopping={!!terminalSession?.stopping}
+            publishCanStop={!!terminalSession?.canStop}
+            publishStep={publishStep}
+            publishResult={publishStates[p.id]?.result ?? null}
             onPublish={triggerPublishFromChat}
+            onDetectPublishScript={detectPublishScriptForChat}
+            onExecutePublish={script => runPublish(p, script)}
+            onStopPublish={stopPublish}
             terminalSlot={terminalDock}
             terminalView={chatTerminalView}
             onSelectTerminalView={selectChatTerminalView}
@@ -2630,13 +2687,16 @@ export default function App() {
             {modal === 'regress' && (
               <>
                 <label className="field">回归问题（选填）<textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} /></label>
-                <button className="btn primary" disabled={busy}
-                  onClick={async () => {
-                    if (await act({ op: 'regress', id: editing!.id, note })) {
-                      setModal(''); setSelected([]);
-                      notify('已重新打开，需求回到待执行');
-                    }
-                  }}>退回待执行</button>
+                <div className="editor-footer">
+                  <button type="button" className="btn" disabled={busy} onClick={() => void closeModal()}>取消</button>
+                  <button className="btn primary" disabled={busy}
+                    onClick={async () => {
+                      if (await act({ op: 'regress', id: editing!.id, note })) {
+                        setModal(''); setSelected([]);
+                        notify('已重新打开，需求回到待执行');
+                      }
+                    }}>退回待执行</button>
+                </div>
               </>
             )}
 

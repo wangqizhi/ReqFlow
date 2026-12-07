@@ -45,6 +45,27 @@ func TestPublishResultRequestsAudibleNotification(t *testing.T) {
 	}
 }
 
+func TestWindowFlashControlDispatch(t *testing.T) {
+	b := NewBackend(t.TempDir(), t.TempDir(), "test")
+	var methods []string
+	b.Native = func(method string, args []any) (any, error) {
+		methods = append(methods, method)
+		return true, nil
+	}
+	for _, action := range []string{"flash", "stopFlash"} {
+		value, err := b.Invoke(context.Background(), "window:control", []any{action})
+		if err != nil {
+			t.Fatalf("window:control %s failed: %v", action, err)
+		}
+		if value != true {
+			t.Fatalf("window:control %s returned %v, want true", action, value)
+		}
+	}
+	if len(methods) != 2 || methods[0] != "window.flash" || methods[1] != "window.stopFlash" {
+		t.Fatalf("unexpected native methods: %v", methods)
+	}
+}
+
 func TestDesktopFilesNativeAndBounds(t *testing.T) {
 	b := NewBackend(t.TempDir(), t.TempDir(), "2.0.0")
 	root, outside := t.TempDir(), t.TempDir()

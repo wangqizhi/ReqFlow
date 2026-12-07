@@ -349,6 +349,11 @@ func (n *nativeHost) call(method string, args []any) (any, error) {
 		return w.IsMinimized(), nil
 	case "window.isVisible":
 		return w.IsVisible(), nil
+	case "window.flash":
+		return flashTaskbarWindow(w), nil
+	case "window.stopFlash":
+		stopFlashTaskbarWindow(w)
+		return true, nil
 	case "notification.show", "notification":
 		var opts mygo.NotificationOptions
 		if err := options(args, &opts); err != nil {

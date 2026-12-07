@@ -3,11 +3,12 @@ import { defaultChatContextTokens, type AIDraft, type AISettings } from '../core
 import {
   chatModelLabel, chatSources,
   type ChatCandidate as Draft, type ChatCandidateItem, type ChatHistoryEntry,
-  type ChatImage, type ChatMessage as Message, type ChatPoolAction, type ChatSource, type ChatSourceCounts,
-  type ChatSubmissionReceipt
+  type ChatImage, type ChatMessage as Message, type ChatPoolAction, type ChatPublishAction,
+  type ChatSource, type ChatSourceCounts, type ChatSubmissionReceipt
 } from '../core/ai-chat';
 import { candidateKinds, mergeCandidateReply } from '../core/ai-candidate-review';
-import { scheduledBatch, type Item, type Project } from '../core/domain';
+import { createPublishConfigCandidate, isPublishCommand } from '../core/chat-publish';
+import { pendingVerificationPublished, scheduledBatch, type Item, type Project } from '../core/domain';
 import { itemExecuting, type AgentSession } from './agent-session';
 import { bridge, type FileEntry } from './api';
 import { useAIChatSession } from './ai-chat-session';
@@ -15,7 +16,7 @@ import { ChatFlowPanel } from './chat-flow-panel';
 import { isSSH } from './ssh-directory';
 import {
   BarChart, Check, CheckSquare, ChevronDown, ChevronRight, Cpu, FileText, Folder, History, ImageIcon,
-  Layers, Plus, RefreshCw, Send, Settings, ShieldAlert, Square, Terminal, Trash, Wand, X
+  Layers, Plus, RefreshCw, Rocket, Send, Settings, ShieldAlert, Square, Terminal, Trash, Wand, X
 } from './icons';
 import { renderMarkdown } from './markdown';
 
@@ -81,8 +82,9 @@ function detectSlashCommand(value: string, caret: number): string | null {
   return before.slice(1).toLowerCase();
 }
 
-type SlashCommandId = 'new' | 'history';
+type SlashCommandId = 'new' | 'history' | 'publish';
 const SLASH_COMMANDS: readonly { id: SlashCommandId; name: string; keywords: readonly string[]; title: string; description: string }[] = [
+  { id: 'publish', name: '/publish', keywords: ['publish', 'release', '发布'], title: '发布项目', description: '检测当前项目发布配置，有配置时确认后执行发布，无配置则生成配置需求' },
   { id: 'history', name: '/history', keywords: ['history', 'ls', '历史'], title: '历史会话', description: '查看并切换该项目的历史对话记录' },
   { id: 'new', name: '/new', keywords: ['new', 'clear', '新建'], title: '新建会话', description: '清空当前草稿并开启新对话，旧会话仍保留在历史中' },
 ];
@@ -289,7 +291,13 @@ export interface ChatModeProps {
   publishScript?: string;
   publishing?: boolean;
   publishStopping?: boolean;
+  publishCanStop?: boolean;
+  publishStep?: string;
+  publishResult?: { ok: boolean; output: string; error?: string } | null;
   onPublish(): void;
+  onDetectPublishScript?: () => Promise<{ script: string; dir: string; ssh: boolean }>;
+  onExecutePublish?: (script: string) => Promise<{ ok: boolean; output: string; error?: string } | undefined>;
+  onStopPublish?: () => Promise<void> | void;
   terminalSlot?: ReactNode;
   terminalView: ChatTerminalView;
   onSelectTerminalView(view: ChatTerminalView): void;
@@ -436,7 +444,9 @@ function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
   onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onNewItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
   onRevertItem, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
-  publishScript, publishing, publishStopping, onPublish, terminalSlot, terminalView, onSelectTerminalView, terminalPanelOpen, notify
+  publishScript, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
+  onDetectPublishScript, onExecutePublish, onStopPublish,
+  terminalSlot, terminalView, onSelectTerminalView, terminalPanelOpen, notify
 }: ChatModeProps) {
   const terminalExpanded = terminalView === 'terminal';
   const { draft, sources, setSources, ready, warning, edit, persist, flush } = useAIChatSession(project.id);
@@ -478,6 +488,10 @@ function ChatModeSession({
   const [mdReceipts, setMdReceipts] = useState<Record<string, ChatSubmissionReceipt>>({});
   const [highlightItemId, setHighlightItemId] = useState<string>();
   const [away, setAway] = useState(false);
+  const [detectingPublish, setDetectingPublish] = useState(false);
+  const [activePublishActionId, setActivePublishActionId] = useState('');
+  const activePublishActionRef = useRef('');
+  const wasPublishingRef = useRef(!!publishing);
 
   const [flowWidth, setFlowWidth] = useState<number>(() => {
     try {
@@ -709,12 +723,206 @@ function ChatModeSession({
     setAtMention(null);
     setSlashQuery(null);
     setSuggestDismissed(true);
+    if (id === 'publish') {
+      void handlePublishCommand('/publish');
+      return;
+    }
     if (id === 'history') {
       edit({ input: '' });
       setShowHistory(true);
       return;
     }
     void startNewSession(true);
+  }
+
+  const clearHighlight = useCallback(() => setHighlightItemId(undefined), []);
+  const locateFlowItem = useCallback((id: string) => {
+    setFlowCollapsed(false);
+    setHighlightItemId(id);
+  }, []);
+
+  function patchPublishAction(actionId: string, patch: Partial<ChatPublishAction>) {
+    edit(current => ({
+      messages: current.messages.map(msg => (
+        msg.publishAction?.id === actionId
+          ? { ...msg, publishAction: { ...msg.publishAction, ...patch } }
+          : msg
+      )),
+    }));
+  }
+
+  // 当已有发布任务在外部触发运行并在聊天中关联跟踪时，发布结束同步回写卡片状态
+  useEffect(() => {
+    const prev = wasPublishingRef.current;
+    wasPublishingRef.current = !!publishing;
+    if (prev && !publishing && activePublishActionRef.current && publishResult) {
+      const actionId = activePublishActionRef.current;
+      activePublishActionRef.current = '';
+      setActivePublishActionId('');
+      patchPublishAction(actionId, {
+        state: publishResult.ok ? 'succeeded' : 'failed',
+        error: publishResult.error,
+        output: publishResult.output,
+      });
+      void flush().catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [publishing, publishResult]);
+
+  async function handlePublishCommand(rawText: string) {
+    if (detectingPublish || !ready) return;
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    setDetectingPublish(true);
+    setError('');
+    setAtMention(null);
+    setSlashQuery(null);
+    setSuggestDismissed(true);
+    scrollToLatest();
+
+    const userTime = new Date().toISOString();
+    const userMsg: Message = { role: 'user', content: trimmed, time: userTime };
+    edit({ input: '' });
+
+    try {
+      const detected = onDetectPublishScript
+        ? await onDetectPublishScript()
+        : { script: publishScript || '', dir: project.dir || '', ssh: isSSH(project.dir) };
+      if (!activeRef.current) return;
+
+      const replyTime = new Date().toISOString();
+      const actionId = crypto.randomUUID();
+      const pendingItems = (project.items || [])
+        .filter(item => !item.archived && item.status === 'pending_verification')
+        .map(item => ({ id: item.id, number: item.number, title: item.title }));
+      const alreadyPublished = pendingVerificationPublished(project);
+
+      if (publishing) {
+        const publishAction: ChatPublishAction = {
+          id: actionId,
+          commandText: trimmed,
+          script: detected.script || publishScript || undefined,
+          dir: detected.dir || project.dir || undefined,
+          configured: true,
+          alreadyPublished,
+          pendingItems,
+          state: 'running',
+        };
+        activePublishActionRef.current = actionId;
+        setActivePublishActionId(actionId);
+        const assistantMsg: Message = {
+          role: 'assistant',
+          content: `项目「${project.name}」当前正在执行发布流程，请等待本次发布完成或点击下方按钮中断发布。`,
+          publishAction,
+          time: replyTime,
+        };
+        edit(current => ({ messages: [...current.messages, userMsg, assistantMsg] }));
+        await flush({ session: draft.id, time: replyTime, title: trimmed, messages: [userMsg, assistantMsg] }).catch(() => {});
+        return;
+      }
+
+      if (detected.script && detected.dir && !detected.ssh) {
+        const publishAction: ChatPublishAction = {
+          id: actionId,
+          commandText: trimmed,
+          script: detected.script,
+          dir: detected.dir,
+          configured: true,
+          alreadyPublished,
+          pendingItems,
+          state: 'pending',
+        };
+        const assistantMsg: Message = {
+          role: 'assistant',
+          content: `已检测到当前项目「${project.name}」的发布配置，请确认以下待执行的发布动作。**点击批准前不会执行发布命令。**`,
+          publishAction,
+          time: replyTime,
+        };
+        edit(current => ({ messages: [...current.messages, userMsg, assistantMsg] }));
+        await flush({ session: draft.id, time: replyTime, title: trimmed, messages: [userMsg, assistantMsg] }).catch(() => {});
+        return;
+      }
+
+      const candidate = createPublishConfigCandidate(project.name);
+      const reason = !detected.dir
+        ? '当前项目尚未关联本地目录'
+        : detected.ssh
+          ? '当前项目关联的是远程 SSH 目录，暂不支持直接运行本地发布脚本'
+          : project.publishScript === ''
+            ? '当前项目已在设置中将发布脚本设为「不使用」'
+            : '当前项目未检测到发布脚本';
+      const publishAction: ChatPublishAction = {
+        id: actionId,
+        commandText: trimmed,
+        dir: detected.dir || undefined,
+        configured: false,
+        state: 'unconfigured',
+        candidateId: candidate.id,
+      };
+      const assistantMsg: Message = {
+        role: 'assistant',
+        content: `${reason}。已生成「为该项目配置发布脚本」候选需求，请确认后点击下方「加入需求池」（未确认不会入池）。`,
+        changes: [{ action: '新增', item: candidate, candidateId: candidate.id, proposal: true }],
+        publishAction,
+        time: replyTime,
+      };
+      edit(current => ({
+        messages: [...current.messages, userMsg, assistantMsg],
+        proposals: [...(current.proposals || []), { item: candidate, selected: true }],
+      }));
+      await flush({ session: draft.id, time: replyTime, title: trimmed, messages: [userMsg, assistantMsg] }).catch(() => {});
+    } catch (e) {
+      setError(`检测发布配置失败：${(e as Error).message || '未知错误'}`);
+    } finally {
+      if (activeRef.current) setDetectingPublish(false);
+    }
+  }
+
+  async function approvePublishAction(action: ChatPublishAction) {
+    if (!action.script || !onExecutePublish || publishing || activePublishActionRef.current) return;
+    activePublishActionRef.current = action.id;
+    setActivePublishActionId(action.id);
+    patchPublishAction(action.id, { state: 'running', error: undefined, output: undefined });
+    try {
+      const result = await onExecutePublish(action.script);
+      if (!activeRef.current) return;
+      if (activePublishActionRef.current === action.id) {
+        activePublishActionRef.current = '';
+        setActivePublishActionId('');
+      }
+      if (result) {
+        patchPublishAction(action.id, {
+          state: result.ok ? 'succeeded' : 'failed',
+          error: result.error,
+          output: result.output,
+        });
+      } else {
+        patchPublishAction(action.id, {
+          state: 'failed',
+          error: '发布未启动，请检查项目目录与发布脚本配置',
+        });
+      }
+      void flush().catch(() => {});
+    } catch (e) {
+      if (activeRef.current) {
+        patchPublishAction(action.id, { state: 'failed', error: (e as Error).message || '执行发布脚本失败' });
+        void flush().catch(() => {});
+      }
+    } finally {
+      if (activePublishActionRef.current === action.id) activePublishActionRef.current = '';
+      if (activeRef.current) setActivePublishActionId(prev => prev === action.id ? '' : prev);
+    }
+  }
+
+  function cancelPublishAction(actionId: string) {
+    patchPublishAction(actionId, { state: 'canceled' });
+    void flush().catch(() => {});
+  }
+
+  function forwardPublishAsChat(action: ChatPublishAction) {
+    if (sending) return;
+    patchPublishAction(action.id, { state: 'forwarded' });
+    void sendPayload(action.commandText, []);
   }
 
   // 准备上下文预览（与 ai 讨论需求完全同源）
@@ -1188,7 +1396,7 @@ function ChatModeSession({
   }
 
   function handleSubmit() {
-    if (readingImages || !ready) return;
+    if (readingImages || detectingPublish || !ready) return;
     const trimmedCmd = input.trim().toLowerCase();
     if (!images.length) {
       if (trimmedCmd === '/new') {
@@ -1197,6 +1405,14 @@ function ChatModeSession({
       }
       if (trimmedCmd === '/history') {
         runSlashCommand('history');
+        return;
+      }
+      if (trimmedCmd === '/publish') {
+        runSlashCommand('publish');
+        return;
+      }
+      if (!sending && isPublishCommand(input)) {
+        void handlePublishCommand(input);
         return;
       }
     }
@@ -1539,7 +1755,7 @@ function ChatModeSession({
                                   <button
                                     type="button"
                                     className="btn sm chat-added-badge"
-                                    onClick={() => setHighlightItemId(addedReceipt.id)}
+                                    onClick={() => locateFlowItem(addedReceipt.id)}
                                   >
                                     <Check size={12} />{addedReceipt.number}
                                   </button>
@@ -1575,7 +1791,7 @@ function ChatModeSession({
                             const running = submittingIds.has(actionId);
                             const isBlocked = act.state === 'blocked' || act.blocked || act.allowed === false;
                             if (act.action === 'create' && act.state === 'applied' && act.draft && act.resultId && act.resultNumber) {
-                              return <SubmittedChatRequirement key={actionId} item={act.draft} number={act.resultNumber} onLocate={() => setHighlightItemId(act.resultId)} />;
+                              return <SubmittedChatRequirement key={actionId} item={act.draft} number={act.resultNumber} onLocate={() => locateFlowItem(act.resultId!)} />;
                             }
                             return (
                               <div key={actionId} className={`chat-pool-action-card state-${act.state || 'pending'}${isBlocked ? ' is-blocked' : ''}`}>
@@ -1627,7 +1843,7 @@ function ChatModeSession({
                                     <button
                                       type="button"
                                       className="btn sm chat-added-badge"
-                                      onClick={() => setHighlightItemId(act.resultId || act.targetId)}
+                                      onClick={() => locateFlowItem((act.resultId || act.targetId)!)}
                                     >
                                       <Check size={12} />
                                       {act.action === 'create' ? `已新增 ${act.resultNumber || act.number}`
@@ -1645,7 +1861,7 @@ function ChatModeSession({
                                     <button
                                       type="button"
                                       className="btn sm"
-                                      onClick={() => setHighlightItemId(liveItem.id)}
+                                      onClick={() => locateFlowItem(liveItem.id)}
                                     >
                                       在右侧查看（{stageLabel}）
                                     </button>
@@ -1696,6 +1912,147 @@ function ChatModeSession({
                       void flush().catch(error => setError((error as Error).message));
                     }} />}
 
+                    {message.publishAction && (() => {
+                      const pub = message.publishAction!;
+                      const isLiveRunning = pub.state === 'running' && (activePublishActionId === pub.id || !!publishing);
+                      const statusLabel = pub.state === 'pending'
+                        ? (pub.alreadyPublished ? '待批准重新发布' : '待批准执行')
+                        : isLiveRunning
+                          ? '发布中'
+                          : pub.state === 'succeeded'
+                            ? '发布成功'
+                            : pub.state === 'failed'
+                              ? '发布失败'
+                              : pub.state === 'canceled'
+                                ? '已取消'
+                                : pub.state === 'forwarded'
+                                  ? '已转为普通对话'
+                                  : '未配置发布脚本';
+                      return (
+                        <div className={`chat-publish-card state-${isLiveRunning ? 'running' : pub.state}`} role="region" aria-label="发布指令确认">
+                          <div className="chat-publish-head">
+                            <strong><Rocket size={14} />发布指令</strong>
+                            <span className={`chat-publish-pill state-${isLiveRunning ? 'running' : pub.state}`}>{statusLabel}</span>
+                          </div>
+                          {pub.configured ? (
+                            <div className="chat-publish-body">
+                              <div className="chat-publish-row">
+                                <span className="chat-publish-label">发布脚本</span>
+                                <code title={pub.script}>{pub.script}</code>
+                              </div>
+                              <div className="chat-publish-row">
+                                <span className="chat-publish-label">执行动作</span>
+                                <span>检查 Git 状态（有变动时自动暂存并提交，配置远程时推送）→ 执行发布脚本</span>
+                              </div>
+                              <div className="chat-publish-row">
+                                <span className="chat-publish-label">发布范围</span>
+                                <span>
+                                  {pub.pendingItems && pub.pendingItems.length > 0
+                                    ? <>Flow「待验证」{pub.pendingItems.length} 条需求（{pub.pendingItems.map(i => i.number).join('、')}）{pub.alreadyPublished ? ' · 均已发布过，本次将重新发布' : ''}</>
+                                    : 'Flow「待验证」暂无需求，将直接运行发布脚本'}
+                                </span>
+                              </div>
+                              {isLiveRunning && (
+                                <p className="chat-publish-status" role="status">
+                                  <RefreshCw size={12} className="terminal-loading-spinner" />
+                                  <span>{publishStopping ? '正在中断发布…' : (publishStep || '正在执行发布流程…')}</span>
+                                </p>
+                              )}
+                              {pub.state === 'succeeded' && (
+                                <p className="chat-publish-status ok" role="status">
+                                  <Check size={13} />
+                                  <span>发布脚本已执行成功，详细日志见底部发布输出。</span>
+                                </p>
+                              )}
+                              {pub.state === 'failed' && (
+                                <p className="chat-publish-status err" role="alert">
+                                  <ShieldAlert size={13} />
+                                  <span>{pub.error || '发布执行失败，请查看发布输出日志。'}</span>
+                                </p>
+                              )}
+                              {pub.state === 'canceled' && (
+                                <p className="chat-publish-note">已取消，未执行任何发布命令。</p>
+                              )}
+                              <div className="chat-publish-foot">
+                                {pub.state === 'pending' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn sm primary"
+                                      disabled={!!publishing || !onExecutePublish}
+                                      onClick={() => void approvePublishAction(pub)}
+                                    >
+                                      <Rocket size={12} />{pub.alreadyPublished ? '批准并重新发布' : '批准并发布'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn sm"
+                                      onClick={() => cancelPublishAction(pub.id)}
+                                    >
+                                      取消
+                                    </button>
+                                    {pub.commandText !== '/publish' && bridge.aiRequirements && (
+                                      <button
+                                        type="button"
+                                        className="btn sm plain"
+                                        disabled={sending}
+                                        onClick={() => forwardPublishAsChat(pub)}
+                                      >
+                                        改为普通对话
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                                {isLiveRunning && onStopPublish && (
+                                  <button
+                                    type="button"
+                                    className="btn sm harness-stop"
+                                    disabled={!!publishStopping || !publishCanStop}
+                                    onClick={() => void onStopPublish()}
+                                  >
+                                    <Square size={12} />{publishStopping ? '中断中…' : '中断发布'}
+                                  </button>
+                                )}
+                                {pub.state === 'failed' && onExecutePublish && (
+                                  <button
+                                    type="button"
+                                    className="btn sm primary"
+                                    disabled={!!publishing}
+                                    onClick={() => void approvePublishAction(pub)}
+                                  >
+                                    <Rocket size={12} />重试发布
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="chat-publish-body">
+                              <p className="chat-publish-note">
+                                {pub.state === 'forwarded'
+                                  ? '已将该消息作为普通对话发送。'
+                                  : '未检测到可用发布配置，未执行发布命令。可在下方候选需求确认后加入需求池，或前往项目设置配置发布脚本。'}
+                              </p>
+                              <div className="chat-publish-foot">
+                                <button type="button" className="btn sm" onClick={onOpenProjectSettings}>
+                                  <Settings size={12} />项目发布设置
+                                </button>
+                                {pub.state !== 'forwarded' && pub.commandText !== '/publish' && bridge.aiRequirements && (
+                                  <button
+                                    type="button"
+                                    className="btn sm plain"
+                                    disabled={sending}
+                                    onClick={() => forwardPublishAsChat(pub)}
+                                  >
+                                    改为普通对话
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {(() => {
                       const mentionedNumbers = Array.from(new Set((message.content || '').match(REQ_NUMBER_RE)?.map(n => n.toUpperCase()) || []));
                       const actionNums = new Set((message.poolActions || []).map(a => (a.resultNumber || a.number || '').toUpperCase()));
@@ -1714,7 +2071,7 @@ function ChatModeSession({
                                 type="button"
                                 className={`chat-mentioned-chip stage-${st.key}`}
                                 title={`${item.number} · ${st.label}${item.title ? ' — ' + item.title : ''}（点击在右侧定位）`}
-                                onClick={() => setHighlightItemId(item.id)}
+                                onClick={() => locateFlowItem(item.id)}
                               >
                                 <code>{item.number}</code>
                                 <span>{st.label}</span>
@@ -1759,7 +2116,7 @@ function ChatModeSession({
 
                         <div className="chat-req-checklist-items">
                           {uniqueChanges.map(({ id, action, item, receipt }) => {
-                            if (receipt) return <SubmittedChatRequirement key={id} item={item} number={receipt.number} onLocate={() => setHighlightItemId(receipt.id)} />;
+                            if (receipt) return <SubmittedChatRequirement key={id} item={item} number={receipt.number} onLocate={() => locateFlowItem(receipt.id)} />;
                             const checked = checkedMap[id] !== false;
                             const isSubmitting = submittingIds.has(id);
                             return (
@@ -2052,7 +2409,7 @@ function ChatModeSession({
                   rows={2}
                   maxLength={20000}
                   value={input}
-                  placeholder={sending ? '输入新内容，按 Enter 立即中断并插话…' : '描述想法、@ 引用文件、/ 激活命令（/history /new）…（Enter 发送，Shift+Enter 换行）'}
+                  placeholder={sending ? '输入新内容，按 Enter 立即中断并插话…' : '描述想法、输入「发布」触发发布、@ 引用文件、/ 激活命令（/publish /history /new）…（Enter 发送，Shift+Enter 换行）'}
                   onChange={e => {
                     const nextVal = e.target.value;
                     edit({ input: nextVal });
@@ -2208,9 +2565,9 @@ function ChatModeSession({
                         type="submit"
                         className="btn sm primary"
                         aria-label="发送"
-                        disabled={!ready || readingImages || !hasMessage || !bridge.aiRequirements}
+                        disabled={!ready || readingImages || detectingPublish || !hasMessage || (!bridge.aiRequirements && !isPublishCommand(input))}
                       >
-                        <Send size={13} /><span>发送</span>
+                        <Send size={13} /><span>{detectingPublish ? '检测中…' : '发送'}</span>
                       </button>
                     )}
                     <div className="harness-add-anchor">
@@ -2266,7 +2623,7 @@ function ChatModeSession({
           agentSession={agentSession}
           busy={busy}
           highlightItemId={highlightItemId}
-          onClearHighlight={() => setHighlightItemId(undefined)}
+          onClearHighlight={clearHighlight}
           onOpenProjectSettings={onOpenProjectSettings}
           onOpenDetail={onOpenDetail}
           onOpenEditModal={onOpenEditModal}

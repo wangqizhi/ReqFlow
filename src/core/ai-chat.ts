@@ -31,6 +31,19 @@ export type ChatPoolAction = {
   resultId?: string;
   error?: string;
 };
+export type ChatPublishAction = {
+  id: string;
+  commandText: string;
+  script?: string;
+  dir?: string;
+  configured: boolean;
+  alreadyPublished?: boolean;
+  pendingItems?: { id: string; number: string; title?: string }[];
+  state: 'pending' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'unconfigured' | 'forwarded';
+  error?: string;
+  output?: string;
+  candidateId?: string;
+};
 /** REQ-319：本轮回复实际使用的模型供应商与模型。 */
 export type ChatModelInfo = { provider: string; model: string; kind?: 'api' | 'cli'; host?: string; reasoningEffort?: string };
 export const chatModelLabel = (info: ChatModelInfo) => [info.provider, info.model].filter(Boolean).join(' / ') + (info.reasoningEffort ? ` · ${info.reasoningEffort}` : '');
@@ -38,6 +51,7 @@ export type ChatMessage = {
   role: 'user' | 'assistant'; content: string; time?: string; images?: ChatImage[]; reasoning?: string; model?: ChatModelInfo;
   toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft; candidateId?: string; revisionId?: string; proposal?: boolean }[];
   poolActions?: ChatPoolAction[];
+  publishAction?: ChatPublishAction;
   promptTemplate?: { id: string; name: string; content: string; saved?: boolean };
   sourceCounts?: ChatSourceCounts;
   interrupted?: boolean;

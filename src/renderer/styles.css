@@ -2593,6 +2593,55 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .chat-pool-action-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chat-pool-done-text { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ok); font-weight: 500; }
 
+/* REQ-395：聊天框发布指令确认与状态卡片（经典 / 奶油 / 暗色三套主题一致对比度） */
+.chat-publish-card {
+  margin-top: 10px; border: 1px solid var(--chat-divider); border-radius: 10px;
+  background: var(--chat-card); overflow: hidden;
+}
+.chat-publish-card.state-pending { border-color: color-mix(in srgb, var(--accent) 42%, var(--chat-divider)); }
+.chat-publish-card.state-running { border-color: color-mix(in srgb, var(--info) 45%, var(--chat-divider)); }
+.chat-publish-card.state-succeeded { border-color: color-mix(in srgb, var(--ok) 45%, var(--chat-divider)); }
+.chat-publish-card.state-failed { border-color: color-mix(in srgb, var(--danger) 48%, var(--chat-divider)); }
+.chat-publish-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 11px; border-bottom: 1px solid var(--chat-divider);
+  background: color-mix(in srgb, var(--ink) 3%, var(--chat-surface));
+}
+.chat-publish-head strong {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink);
+}
+.chat-publish-pill {
+  padding: 1px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; white-space: nowrap;
+  background: var(--accent-soft); color: var(--accent-dark);
+}
+.chat-publish-pill.state-running { background: var(--info-soft); color: var(--info); }
+.chat-publish-pill.state-succeeded { background: var(--ok-soft); color: var(--ok); }
+.chat-publish-pill.state-failed { background: var(--danger-soft); color: var(--danger); }
+.chat-publish-pill.state-canceled,
+.chat-publish-pill.state-forwarded { background: var(--line); color: var(--muted); }
+.chat-publish-pill.state-unconfigured { background: var(--warn-soft); color: var(--warn-ink); }
+.chat-publish-body {
+  display: flex; flex-direction: column; gap: 7px; padding: 10px 11px; font-size: 12.5px; color: var(--ink-2);
+}
+.chat-publish-row { display: flex; align-items: baseline; gap: 8px; line-height: 1.5; }
+.chat-publish-label {
+  flex-shrink: 0; font-size: 11.5px; font-weight: 600; color: var(--muted); min-width: 52px;
+}
+.chat-publish-row code {
+  font-size: 12px; color: var(--ink); background: var(--panel-2);
+  border: 1px solid var(--chat-divider); border-radius: 5px; padding: 1px 6px; overflow-wrap: anywhere;
+}
+.chat-publish-status {
+  margin: 2px 0 0; display: flex; align-items: flex-start; gap: 6px;
+  padding: 6px 9px; border-radius: 7px; font-size: 12px; line-height: 1.45;
+  background: var(--info-soft); color: var(--info);
+}
+.chat-publish-status.ok { background: var(--ok-soft); color: var(--ok); }
+.chat-publish-status.err { background: var(--danger-soft); color: var(--danger); }
+.chat-publish-status svg { flex-shrink: 0; margin-top: 2px; }
+.chat-publish-note { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.chat-publish-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+
 .chat-mentioned-reqs { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chat-mentioned-chip {
   display: inline-flex; align-items: center; gap: 5px;

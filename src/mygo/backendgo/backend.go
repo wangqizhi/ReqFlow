@@ -447,7 +447,7 @@ func (b *Backend) Invoke(ctx context.Context, channel string, args []any) (resul
 	case "window:control":
 		action := desktopText(args, 0)
 		switch action {
-		case "minimize", "toggleMaximize", "isMaximized", "close", "confirmClose", "confirmStopPublish":
+		case "minimize", "toggleMaximize", "isMaximized", "close", "confirmClose", "confirmStopPublish", "flash", "stopFlash":
 			return desktopNative(b, "window."+action)
 		default:
 			return nil, errors.New("窗口操作无效")

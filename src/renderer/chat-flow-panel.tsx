@@ -14,7 +14,7 @@ const TYPE_LABELS: Record<string, string> = {
   bug: '修复',
 };
 
-type StageKey = 'pool' | 'schedule' | 'verify' | 'archived';
+export type StageKey = 'pool' | 'schedule' | 'verify' | 'archived';
 
 const STAGE_META: readonly { key: StageKey; title: string; emptyHint: string }[] = [
   { key: 'pool', title: '需求池', emptyHint: '从左侧聊天讨论后点击加入，或点 + 新建' },
@@ -52,7 +52,16 @@ function archivedDate(item: Item) {
   return time && Number.isFinite(Date.parse(time)) ? localDate(new Date(time)) : '';
 }
 
-function defaultOpenStage(project: Project, agentSession?: AgentSession): StageKey {
+export function redAlertStage(project: Project, agentSession?: AgentSession): StageKey | null {
+  const items = project.items || [];
+  if (items.some(item => !item.archived && itemExecuting(item, agentSession, project))) return 'schedule';
+  if (items.some(item => !item.archived && item.status === 'pending_verification')) return 'verify';
+  return null;
+}
+
+export function defaultOpenStage(project: Project, agentSession?: AgentSession): StageKey {
+  const alert = redAlertStage(project, agentSession);
+  if (alert) return alert;
   const items = project.items || [];
   const scheduled = new Set(items.filter(item => scheduledBatch(project, item)).map(item => item.id));
   if (items.some(item => !item.archived && !itemExecuting(item, agentSession, project) && item.status === 'ready' && !scheduled.has(item.id))) return 'pool';
@@ -72,15 +81,32 @@ export function ChatFlowPanel({
   const [archivedLimit, setArchivedLimit] = useState(12);
   const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([]);
   const lastSelectedRef = useRef<string>('');
+  const userToggledRef = useRef(false);
+  const prevRedAlertRef = useRef<StageKey | null>(redAlertStage(project, agentSession));
+  const onClearHighlightRef = useRef(onClearHighlight);
+  onClearHighlightRef.current = onClearHighlight;
 
   useEffect(() => {
     setQuery('');
+    const nextAlert = redAlertStage(project, agentSession);
     setOpenStage(defaultOpenStage(project, agentSession));
+    userToggledRef.current = false;
+    prevRedAlertRef.current = nextAlert;
     setArchivedLimit(12);
     setSelectedPoolIds([]);
     lastSelectedRef.current = '';
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
+
+  // REQ-396：进入聊天模式后若异步出现红色提示且用户尚未手动折叠/切换栏目，则默认展开带红色提示的栏目
+  const currentRedAlert = useMemo(() => redAlertStage(project, agentSession), [project, agentSession]);
+  useEffect(() => {
+    const prev = prevRedAlertRef.current;
+    prevRedAlertRef.current = currentRedAlert;
+    if (!userToggledRef.current && currentRedAlert && currentRedAlert !== prev) {
+      setOpenStage(currentRedAlert);
+    }
+  }, [currentRedAlert]);
 
   const scheduledIds = useMemo(
     () => new Set((project.items || []).filter(item => scheduledBatch(project, item)).map(item => item.id)),
@@ -135,30 +161,41 @@ export function ChatFlowPanel({
     });
   }, [allPoolIdSet]);
 
+  const stagesRef = useRef(stages);
+  stagesRef.current = stages;
+
+  // REQ-397：仅在 highlightItemId 变化时定位并展开对应栏目；避免父组件重渲染导致定时器重置、反复强开归档栏目
   useEffect(() => {
     if (!highlightItemId) return;
-    const ownerStage: StageKey = stages.pool.some(i => i.id === highlightItemId)
+    const currentStages = stagesRef.current;
+    const ownerStage: StageKey = currentStages.pool.some(i => i.id === highlightItemId)
       ? 'pool'
-      : stages.schedule.some(i => i.id === highlightItemId)
+      : currentStages.schedule.some(i => i.id === highlightItemId)
         ? 'schedule'
-        : stages.verify.some(i => i.id === highlightItemId)
+        : currentStages.verify.some(i => i.id === highlightItemId)
           ? 'verify'
-          : stages.archived.some(i => i.id === highlightItemId)
+          : currentStages.archived.some(i => i.id === highlightItemId)
             ? 'archived'
             : 'pool';
+    if (ownerStage === 'archived') {
+      const idx = currentStages.archived.findIndex(i => i.id === highlightItemId);
+      if (idx >= 0) setArchivedLimit(prev => Math.max(prev, idx + 1));
+    }
     setOpenStage(ownerStage);
     const frame = requestAnimationFrame(() => {
       const node = document.querySelector<HTMLElement>(`.chat-flow-panel [data-flow-item-id="${CSS.escape(highlightItemId)}"]`);
       node?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     });
-    const timer = window.setTimeout(() => onClearHighlight?.(), 2400);
+    const timer = window.setTimeout(() => onClearHighlightRef.current?.(), 2400);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
-  }, [highlightItemId, onClearHighlight, stages]);
+  }, [highlightItemId]);
 
   const toggleStage = (key: StageKey) => {
+    userToggledRef.current = true;
+    onClearHighlightRef.current?.();
     setOpenStage(prev => prev === key ? null : key);
   };
 
@@ -199,6 +236,7 @@ export function ChatFlowPanel({
     const ok = await onScheduleItems(valid);
     if (ok !== false) {
       setSelectedPoolIds([]);
+      userToggledRef.current = true;
       setOpenStage('schedule');
       if (skipped > 0) notify(`已排期 ${valid.length} 条需求，跳过 ${skipped} 条状态已变化的需求`);
     }

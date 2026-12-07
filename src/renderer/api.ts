@@ -143,7 +143,7 @@ export interface ReqFlowBridge {
   openAIWorkspace?(id: string): Promise<{ ok: boolean; error?: string }>;
   closeAIWorkspace?(id: string): Promise<{ ok: boolean; error?: string }>;
   openAIWorkspacePool?(id: string, receipt: ChatSubmissionReceipt): Promise<{ ok: boolean; error?: string }>;
-  windowControl?(action: 'minimize' | 'toggleMaximize' | 'isMaximized' | 'close' | 'confirmClose' | 'confirmStopPublish'): Promise<boolean | void>;
+  windowControl?(action: 'minimize' | 'toggleMaximize' | 'isMaximized' | 'close' | 'confirmClose' | 'confirmStopPublish' | 'flash' | 'stopFlash'): Promise<boolean | void>;
   readTerminalClipboard?(): Promise<{ ok: boolean; text?: string; error?: string }>;
   writeTerminalClipboard?(text: string): Promise<{ ok: boolean; error?: string }>;
   aiRequirements?(project: string, mode: string, instruction: string, discussion: { role: string; content: string }[], images?: string[], imageTurn?: 'current' | 'previous', drafts?: (AIDraft & { id: string })[], contextToken?: string, requestId?: string, options?: { profileId?: string; model?: string; reasoningEffort?: string; allowPoolMutations?: boolean; trackDiscussionUsage?: boolean }): Promise<{ ok: boolean; canceled?: boolean; reply?: string; reasoning?: string; toolCalls?: AIRequirementToolCall[]; items?: (AIDraft & { id?: string })[] | null; poolActions?: ChatPoolAction[]; promptTemplate?: { name: string; content: string }; error?: string; sourceCounts?: ChatSourceCounts; usage?: ChatTurnUsage; model?: ChatModelInfo }>;
