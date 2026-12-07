@@ -1043,6 +1043,9 @@ func (b *Backend) InvokeAI(channel string, args []any) (any, bool, error) {
 	case "agents:get", "agents:save", "agents:detect", "agents:install":
 		result, err := b.invokeAgents(channel, args)
 		return result, true, err
+	case "agents:usageSettings", "agents:saveUsageSettings", "agents:usage":
+		result, err := b.invokeAgentUsage(channel, args)
+		return result, true, err
 	}
 	return nil, false, nil
 }

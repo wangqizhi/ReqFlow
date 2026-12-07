@@ -34,6 +34,7 @@ import { PublishTail } from './publish-tail';
 import { ContentWorkspace } from './content';
 import { executorLabel, useLocalAgents, useAssignSetting, agentName, agentLogOnly, TERMINAL_AGENTS } from './assignment';
 import { ModsPage, modsSettingTabs } from './mods';
+import { AgentUsageButton, useAgentUsageSettings } from './agent-usage';
 const allSettingsTabs: readonly (readonly [string, string])[] = [...settingsTabs, ...modsSettingTabs];
 import { StatsPanel } from './stats-panel';
 import { createTaskCompletionAlertState, detectNewAgentCompletions } from './task-completion-alert';
@@ -78,6 +79,7 @@ function projectRecentTime(pr: Project): number {
 }
 
 export default function App() {
+  const agentUsage = useAgentUsageSettings();
   const [data, setData] = useState<Workspace | null>(null);
   const [version, setVersion] = useState(0);
   const [appVersion, setAppVersion] = useState('');
@@ -1480,7 +1482,6 @@ export default function App() {
     }
     if (publishScript && p?.dir) {
       if (pendingVerifyItems.length) setPublishConfirm(true);
-      else void runPublish();
       return;
     }
     openProjectGuide('run');
@@ -1683,6 +1684,7 @@ export default function App() {
               ? <span className="remote-syncing" role="status"><RefreshCw size={14} className="terminal-loading-spinner" />正在连接 Server Agent…</span>
               : <><Check size={14} />{saved}</>}
             <button className="icon-btn" aria-label="刷新数据" title="数据每 15 秒自动刷新，点击立即刷新" onClick={() => void load()}><RefreshCw size={15} /></button>
+            <AgentUsageButton settings={agentUsage.settings} />
             <button
               type="button"
               className={'mode-switch-btn' + (mode === 'CHAT' ? ' on' : '')}
@@ -1705,7 +1707,7 @@ export default function App() {
           </div>
         )}
 
-        {mode === 'SETTINGS' && settingsModsTab && <ModsPage tab={settingsTab} projectDir={p?.dir} onUpdateCountChange={setModsUpdates} notify={notify} />}
+        {mode === 'SETTINGS' && settingsModsTab && <ModsPage tab={settingsTab} projectDir={p?.dir} onUpdateCountChange={setModsUpdates} notify={notify} agentUsage={agentUsage} />}
         {mode === 'SETTINGS' ? <div className="settings-host" style={settingsModsTab ? { display: 'none' } : undefined}><SettingsPage ref={settingsPage} tab={settingsTab} project={p} onBusyChange={setSettingsBusy} onLeave={() => { setMode(mainModeRef.current); void load({ quiet: true }); }} notify={notify} onArchived={() => void load({ quiet: true })} onExport={async () => {
           const result = await bridge.getWorkspace();
           if (!result.ok) throw Error(result.error || '读取工作区失败');

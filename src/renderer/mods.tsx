@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ExternalLink, Copy } from './icons';
 import { AGENT_MENTION, useAssignSetting } from './assignment';
 import { useTerminalSetting } from './publish-terminal';
+import { usageAgents, type useAgentUsageSettings } from './agent-usage';
 
 // 实验室：通过深链调起 Codex 窗口
 const LAB_AGENTS = [
@@ -35,7 +36,7 @@ function probeLocalAgents(force = false): Promise<LocalAgent[]> {
 export const modsSettingTabs = [['agents', 'Local Agent'], ['server', 'Server Agent'], ['lab', '实验室']] as const;
 export const modProtocolDoc = protocol;
 
-export function ModsPage({ tab, projectDir, onUpdateCountChange, notify }: { tab: string; projectDir?: string; onUpdateCountChange(count: number): void; notify(text: string, kind?: 'ok' | 'err'): void }) {
+export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUsage }: { tab: string; projectDir?: string; onUpdateCountChange(count: number): void; notify(text: string, kind?: 'ok' | 'err'): void; agentUsage: ReturnType<typeof useAgentUsageSettings> }) {
   const [terminalEnabled, setTerminalEnabled] = useTerminalSetting();
   // REQ-207：实验室「指派」开关，控制「提交验证」弹窗是否显示指派浮层
   const [assignEnabled, setAssignEnabled] = useAssignSetting();
@@ -111,14 +112,37 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify }: { tab
         <p className="settings-hint agent-detect-status" role="status">{detectStatus}</p>
         {error && <p role="alert">{error}</p>}
         {probeError && <p role="alert">{probeError}</p>}
+        {agentUsage.error && <p role="alert">{agentUsage.error}</p>}
         {AGENT_CATALOG.map(([id, name, pkg]) => {
           const agent = agents.find(a => a.id === id);
           const state = agent ? (agent.installed ? '已安装 · ' + (agent.version || '版本未知') : '未检测到可用安装') : (detecting ? '检测中…' : '尚未检测');
           const detail = [agent?.latest ? '最新版本 ' + agent.latest + ' · ' + (agent.update === undefined ? '版本比较未知' : agent.update ? '有可用更新' : '已是最新') : agent?.registryError || '', agent?.error || ''].filter(Boolean).join(' · ');
+          const observingUsage = agentUsage.settings?.enabled.includes(id) ?? false;
+          const usageDisabled = !agentUsage.settings || agentUsage.saving || !bridge.saveAgentUsageSettings;
           return <section className="local-agent-card" key={id}>
-            <div className="validation-setting"><h3>{name}</h3>{id === 'codex' ? <span>默认可指派</span> : <label className="switch"><input type="checkbox" aria-label={'配置 ' + name} disabled={busy || !loaded} checked={enabled.includes(id)} onChange={e => configure(id, e.target.checked)} /><span className="slider" /><span className="switch-state">{enabled.includes(id) ? '已配置' : '未配置'}</span></label>}</div>
+            <div className="validation-setting">
+              <h3>{name}</h3>
+              <div className="agent-card-controls">
+                {id === 'codex' ? <span>默认可指派</span> : <label className="switch"><input type="checkbox" aria-label={'配置 ' + name} disabled={busy || !loaded} checked={enabled.includes(id)} onChange={e => configure(id, e.target.checked)} /><span className="slider" /><span className="switch-state">{enabled.includes(id) ? '已配置' : '未配置'}</span></label>}
+                {usageAgents.includes(id) && <label className="switch"><input type="checkbox" aria-label={`观测 ${name} 用量`} checked={observingUsage} disabled={usageDisabled}
+                  onChange={e => void agentUsage.save({ agent: id, enabled: e.target.checked })} /><span className="slider" /><span className="switch-state">观测用量</span></label>}
+              </div>
+            </div>
             <p className="agent-status">{state}</p>
             {detail && <p className="settings-hint">{detail}</p>}
+            {id === 'zcode' && observingUsage && <>
+              <div className="settings-actions">
+                <span id="zcode-usage-region">套餐地区</span>
+                <div className="segmented" role="group" aria-labelledby="zcode-usage-region">
+                  {([['cn', '国内版'], ['global', '国际版']] as const).map(([region, label]) =>
+                    <button type="button" key={region} className={agentUsage.settings?.zcodeRegion === region ? 'on' : undefined}
+                      aria-pressed={agentUsage.settings?.zcodeRegion === region} disabled={usageDisabled}
+                      onClick={() => void agentUsage.save({ zcodeRegion: region })}>{label}</button>)}
+                </div>
+              </div>
+              <p className="settings-hint">查询使用本机环境变量 <code>ZAI_API_KEY</code>。</p>
+            </>}
+            {id === 'dsh' && observingUsage && <p className="settings-hint">查询使用本机环境变量 <code>DEEPSEEK_API_KEY</code>。</p>}
             {pkg ? <div className="settings-actions"><button className="btn" disabled={busy || !bridge.installLocalAgent} onClick={() => void install(id)}>{busy ? '处理中…' : agent?.installed ? '更新到最新版' : '安装'}</button><code>npm install -g {pkg}@latest</code></div> : id === 'agy' ? <p className="settings-hint">仅检测本机 <code>agy</code> 命令；请使用 Antigravity 官方安装方式或运行 <code>agy update</code> 更新。指派后在交互终端以完全控制模式启动 <code>agy</code>，需安装并启用 <code>reqflow-agent-antigravity</code> 插件自动领取与回写需求。</p> : <p className="settings-hint">仅检测官方安装；请使用 ZCode 官方安装程序。自定义入口可设置 REQFLOW_ZCODE_CLI。指派采用任务日志模式（build 权限），不支持继续输入；请先在 ZCode 完成模型与登录配置。</p>}
           </section>;
         })}

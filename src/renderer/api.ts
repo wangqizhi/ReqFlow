@@ -92,6 +92,9 @@ export type ServerAgentEntry = {
 export type ServerAgentDraft = Partial<ServerAgentEntry> & { token?: string };
 
 export type LocalAgent = { id: string; name: string; command: string; package: string; installed: boolean; version?: string; latest?: string; update?: boolean; error?: string; registryError?: string };
+export type AgentUsageSettings = { enabled: string[]; zcodeRegion: 'cn' | 'global' };
+export type AgentUsageSettingsPatch = { agent: string; enabled: boolean } | { zcodeRegion: AgentUsageSettings['zcodeRegion'] };
+export type AgentUsageLine = { label: string; group?: string; remainingPercent?: number; detail?: string; resetsAt?: number };
 export type PublishSession = { running: boolean; step: string; startedAt: number; endedAt?: number; revision: number; result: { ok: boolean; output: string; error?: string } | null };
 export type TerminalSession = Omit<PublishSession, 'result'> & { project: string; projectId?: string; idle?: boolean; result: { ok: boolean; error?: string } | null };
 export type TerminalPeer = { runId: string; agent?: string };
@@ -129,6 +132,9 @@ export interface ReqFlowBridge {
   migrateStorage?(): Promise<{ ok: boolean; backend?: string; error?: string }>;
   getLocalAgents?(): Promise<{ ok: boolean; enabled?: string[]; error?: string }>;
   saveLocalAgents?(enabled: string[]): Promise<{ ok: boolean; error?: string }>;
+  getAgentUsageSettings?(): Promise<AgentUsageSettings>;
+  saveAgentUsageSettings?(patch: AgentUsageSettingsPatch): Promise<AgentUsageSettings>;
+  getAgentUsage?(id: string): Promise<AgentUsageLine[]>;
   installLocalAgent?(id: string): Promise<{ ok: boolean; error?: string }>;
   detectLocalAgents?(): Promise<{ ok: boolean; agents?: LocalAgent[]; error?: string }>;
   updateState?(): Promise<UpdateState>;

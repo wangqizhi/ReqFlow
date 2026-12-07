@@ -115,6 +115,7 @@ export function ChatFlowPanel({
 
   const keyword = query.trim().toLowerCase();
   const matches = (item: Item) => !keyword || [item.number, item.title, item.body].join(' ').toLowerCase().includes(keyword);
+  const publishableCount = (project.items || []).filter(item => !item.archived && item.status === 'pending_verification').length;
 
   const stages = useMemo(() => {
     const items = project.items || [];
@@ -366,14 +367,14 @@ export function ChatFlowPanel({
                   <button
                     type="button"
                     className="btn sm chat-flow-stage-btn chat-flow-publish-btn"
-                    disabled={!!publishing && !!publishStopping}
+                    disabled={publishing ? !!publishStopping : publishableCount === 0}
                     title={publishing
                       ? '中断本次发布及发布脚本的子进程'
                       : verifyPublished
                         ? `当前待验证需求均已发布成功，点击重新发布（${publishScript}）`
-                        : list.length > 0
-                          ? `有 ${list.length} 条需求待验证，点击发布时先确认`
-                          : `运行发布脚本：${publishScript}`}
+                        : publishableCount > 0
+                          ? `有 ${publishableCount} 条需求待验证，点击发布时先确认`
+                          : '暂无可发布的待验证需求'}
                     onClick={onPublish}
                   >
                     <Rocket size={12} />
