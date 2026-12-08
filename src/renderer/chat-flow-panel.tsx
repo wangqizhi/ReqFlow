@@ -35,6 +35,7 @@ export interface ChatFlowPanelProps {
   onScheduleItems(ids: string[]): Promise<boolean> | void;
   onSubmitVerify(item: Item): void;
   onRevertItem(item: Item): void;
+  onRevertItems(items: Item[]): void;
   onReleaseItems(items: Item[]): void;
   onVerifyPass(item: Item): void;
   onVerifyFail(item: Item): void;
@@ -51,6 +52,11 @@ export interface ChatFlowPanelProps {
 function archivedDate(item: Item) {
   const time = item.history.find(entry => entry.event === '归档')?.time;
   return time && Number.isFinite(Date.parse(time)) ? localDate(new Date(time)) : '';
+}
+
+function selectVisible(previous: string[], items: Item[], checked: boolean) {
+  const ids = new Set(items.map(item => item.id));
+  return checked ? [...new Set([...previous, ...ids])] : previous.filter(id => !ids.has(id));
 }
 
 export function redAlertStage(project: Project, agentSession?: AgentSession): StageKey | null {
@@ -74,7 +80,7 @@ export function defaultOpenStage(project: Project, agentSession?: AgentSession):
 export function ChatFlowPanel({
   project, agentSession, busy, highlightItemId, onClearHighlight,
   onOpenProjectSettings, onOpenDetail, onOpenEditModal, onScheduleItems,
-  onSubmitVerify, onRevertItem, onReleaseItems, onVerifyPass, onVerifyFail, onReopenArchived,
+  onSubmitVerify, onRevertItem, onRevertItems, onReleaseItems, onVerifyPass, onVerifyFail, onReopenArchived,
   onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
   const [query, setQuery] = useState('');
@@ -82,6 +88,7 @@ export function ChatFlowPanel({
   const [archivedLimit, setArchivedLimit] = useState(12);
   const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([]);
   const [selectedReleaseIds, setSelectedReleaseIds] = useState<string[]>([]);
+  const [selectedRevertIds, setSelectedRevertIds] = useState<string[]>([]);
   const lastSelectedRef = useRef<string>('');
   const userToggledRef = useRef(false);
   const prevRedAlertRef = useRef<StageKey | null>(redAlertStage(project, agentSession));
@@ -97,6 +104,7 @@ export function ChatFlowPanel({
     setArchivedLimit(12);
     setSelectedPoolIds([]);
     setSelectedReleaseIds([]);
+    setSelectedRevertIds([]);
     lastSelectedRef.current = '';
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
@@ -167,14 +175,30 @@ export function ChatFlowPanel({
 
   const stagesRef = useRef(stages);
   stagesRef.current = stages;
-  const executingItems = stages.schedule.filter(item => itemExecuting(item, agentSession, project));
-  const selectedReleaseItems = executingItems.filter(item => selectedReleaseIds.includes(item.id));
+  const { releases, reverts } = useMemo(() => {
+    const releases: Item[] = [], reverts: Item[] = [];
+    for (const item of project.items) {
+      if (item.archived) continue;
+      if (itemExecuting(item, agentSession, project)) releases.push(item);
+      else if (item.status === 'in_progress' || (item.status === 'ready' && scheduledIds.has(item.id))) reverts.push(item);
+    }
+    return { releases, reverts };
+  }, [project, agentSession, scheduledIds]);
+  const executingItems = releases.filter(matches);
   useEffect(() => {
     setSelectedReleaseIds(prev => {
-      const next = prev.filter(id => project.items.some(item => item.id === id && itemExecuting(item, agentSession, project)));
+      const next = prev.filter(id => releases.some(item => item.id === id));
       return next.length === prev.length ? prev : next;
     });
-  }, [project, agentSession]);
+    setSelectedRevertIds(prev => {
+      const next = prev.filter(id => reverts.some(item => item.id === id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [releases, reverts]);
+  const scheduleActions = [
+    { label: '退回', items: reverts, ids: selectedRevertIds, setIds: setSelectedRevertIds, run: onRevertItems },
+    { label: '释放', items: releases, ids: selectedReleaseIds, setIds: setSelectedReleaseIds, run: onReleaseItems },
+  ];
 
   // REQ-397：仅在 highlightItemId 变化时定位并展开对应栏目；避免父组件重渲染导致定时器重置、反复强开归档栏目
   useEffect(() => {
@@ -320,12 +344,8 @@ export function ChatFlowPanel({
                         checked={allBulkSelected}
                         disabled={!bulkEligibleVisible.length || busy}
                         onChange={e => {
-                          if (e.target.checked) {
-                            setSelectedPoolIds(prev => Array.from(new Set([...prev, ...bulkEligibleVisible.map(i => i.id)])));
-                          } else {
-                            const visibleSet = new Set(stages.pool.map(i => i.id));
-                            setSelectedPoolIds(prev => prev.filter(id => !visibleSet.has(id)));
-                          }
+                          const checked = e.target.checked;
+                          setSelectedPoolIds(prev => selectVisible(prev, checked ? bulkEligibleVisible : stages.pool, checked));
                         }}
                       />
                       <span>全选</span>
@@ -396,19 +416,29 @@ export function ChatFlowPanel({
 
               {!isCollapsed && (
                 <div className="chat-flow-stage-body">
-                  {key === 'schedule' && executing > 0 && (
-                    <div className="chat-flow-batch-bar chat-flow-release-bar">
-                      <label className="chat-flow-select-all">
-                        <input type="checkbox" checked={selectedReleaseItems.length === executing} disabled={busy}
-                          onChange={e => setSelectedReleaseIds(e.target.checked ? executingItems.map(item => item.id) : [])} />
-                        全选执行中
+                  {key === 'schedule' && scheduleActions.map(({ label, items, ids, setIds, run }) => {
+                    const visibleItems = items.filter(matches);
+                    const selected = items.filter(item => ids.includes(item.id));
+                    if (!visibleItems.length && !selected.length) return null;
+                    const allSelected = visibleItems.length > 0 && visibleItems.every(item => ids.includes(item.id));
+                    return <div className="chat-flow-batch-bar chat-flow-release-bar" key={label}>
+                      <label className="chat-flow-select-all" title={`按当前筛选全选可${label}需求`}>
+                        <input type="checkbox" aria-label={`全选可${label}需求`} checked={allSelected}
+                          disabled={busy || !visibleItems.length} onChange={e => {
+                            const checked = e.target.checked;
+                            setIds(prev => selectVisible(prev, visibleItems, checked));
+                          }} />
+                        <span>全选</span>
                       </label>
-                      <button type="button" className="btn sm" disabled={busy || !selectedReleaseItems.length}
-                        onClick={() => onReleaseItems(selectedReleaseItems)}>
-                        批量释放{selectedReleaseItems.length > 0 && ` · ${selectedReleaseItems.length}`}
+                      <button type="button" className="btn sm" disabled={busy || !selected.length} onClick={() => run(selected)}>
+                        批量{label}{selected.length > 0 && ` · ${selected.length}`}
                       </button>
-                    </div>
-                  )}
+                      {selected.length > 0 && <button type="button" className="btn sm plain chat-flow-stage-btn"
+                        disabled={busy} aria-label={`清空已选${label}需求`} title={`清空已选${label}需求`} onClick={() => setIds([])}>
+                        <X size={12} />
+                      </button>}
+                    </div>;
+                  })}
                   {isEmpty ? (
                     <p className="chat-flow-empty">{keyword ? '无匹配条目' : emptyHint}</p>
                   ) : (
@@ -424,7 +454,9 @@ export function ChatFlowPanel({
                             : '终端执行中';
                         const failures = unresolvedFailures(item);
                         const highlighted = highlightItemId === item.id;
-                        const isSelected = key === 'pool' && selectedPoolIds.includes(item.id);
+                        const scheduleAction = scheduleActions[isExec ? 1 : 0];
+                        const isSelected = key === 'pool' ? selectedPoolIds.includes(item.id)
+                          : key === 'schedule' && scheduleAction.ids.includes(item.id);
                         const canEdit = !item.archived && !isExec && key !== 'verify';
 
                         return (
@@ -448,12 +480,12 @@ export function ChatFlowPanel({
                                   onChange={() => { /* controlled via onClick for Shift range selection */ }}
                                 />
                               )}
-                              {key === 'schedule' && isExec && (
-                                <input type="checkbox" className="chat-flow-check" aria-label={`选择释放 ${item.number}`}
-                                  checked={selectedReleaseIds.includes(item.id)} disabled={busy}
+                              {key === 'schedule' && (
+                                <input type="checkbox" className="chat-flow-check" aria-label={`选择${scheduleAction.label} ${item.number}`}
+                                  checked={isSelected} disabled={busy}
                                   onChange={e => {
                                     const checked = e.target.checked;
-                                    setSelectedReleaseIds(prev => checked ? [...prev, item.id] : prev.filter(id => id !== item.id));
+                                    scheduleAction.setIds(prev => selectVisible(prev, [item], checked));
                                   }} />
                               )}
                               <code>{item.number}</code>

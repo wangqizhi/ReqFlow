@@ -78,6 +78,48 @@ func TestAttachmentsStoredOutsideWorkspace(t *testing.T) {
 	}
 }
 
+func TestReturnScreenshotInNextBatch(t *testing.T) {
+	for _, op := range []string{"verify", "regress"} {
+		t.Run(op, func(t *testing.T) {
+			s := NewWorkspaceService(t.TempDir())
+			s.localOnly = true
+			project, _ := perfTestProjects(t, s)
+			mutate := func(action map[string]any) map[string]any {
+				t.Helper()
+				action["project"] = project
+				result, err := s.Mutate(action, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return coreFind(coreList(coreMap(result["state"])["projects"]), project)
+			}
+			initial := map[string]any{"id": "img-1", "label": "图片1", "name": "initial.png", "dataUrl": testPixel}
+			p := mutate(map[string]any{"op": "item", "body": "带图需求", "attachments": []any{initial}})
+			id := coreMap(coreList(p["items"])[0])["id"]
+			mutate(map[string]any{"op": "generate", "ids": []any{id}})
+			mutate(map[string]any{"op": "complete", "id": id, "manualConfirmation": true})
+			if op == "regress" {
+				mutate(map[string]any{"op": "verify", "id": id, "pass": true})
+			}
+			pasted := map[string]any{"id": "img-2", "label": "图片2", "name": "pasted.png", "dataUrl": testPixel}
+			p = mutate(map[string]any{"op": op, "id": id, "pass": false, "destination": "schedule", "attachments": []any{pasted}})
+			item := coreFind(coreList(p["items"]), id)
+			attachments := coreList(item["attachments"])
+			if len(attachments) != 2 {
+				t.Fatalf("expected original and pasted images, got %d", len(attachments))
+			}
+			path := coreString(coreMap(attachments[1])["path"])
+			if data, err := readAttachmentDataURL(s.imagesDir(), path); err != nil || data != testPixel {
+				t.Fatalf("pasted image could not be read: %v", err)
+			}
+			prompt := coreString(ScheduledBatch(p, item)["text"])
+			if !strings.Contains(prompt, "截图：图片2") || !strings.Contains(prompt, path) || strings.Contains(prompt, "base64,") {
+				t.Fatal("saved prompt must reference the stored screenshot by label and path")
+			}
+		})
+	}
+}
+
 // 增量回传：界面持有的 revision 未变化的项目与工作区级字段不再回传；视图精简历史快照。
 func TestWorkspaceResponseDelta(t *testing.T) {
 	s := NewWorkspaceService(t.TempDir())

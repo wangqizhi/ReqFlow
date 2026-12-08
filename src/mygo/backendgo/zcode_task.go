@@ -24,7 +24,7 @@ func zcodeEntry() (string, []string, error) {
 		if p, err := exec.LookPath("zcode"); err == nil {
 			candidates = append(candidates, p)
 		}
-		candidates = append(candidates, filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "ZCode", "resources", "glm", "zcode.cjs"))
+		candidates = append(candidates, zcodeDesktopBundle())
 	}
 	for _, p := range candidates {
 		if p == "" {
@@ -48,6 +48,22 @@ func zcodeEntry() (string, []string, error) {
 		return p, nil, nil
 	}
 	return "", nil, errors.New("未找到官方 ZCode CLI；请安装 ZCode，或设置 REQFLOW_ZCODE_CLI 为官方入口绝对路径")
+}
+
+func zcodeDesktopBundle() string {
+	return filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "ZCode", "resources", "glm", "zcode.cjs")
+}
+
+func zcodeDesktopUpdateAvailable() bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	_, args, err := zcodeEntry()
+	if err != nil || len(args) != 1 || !strings.EqualFold(filepath.Clean(args[0]), zcodeDesktopBundle()) {
+		return false
+	}
+	_, err = exec.LookPath("winget")
+	return err == nil
 }
 
 func probeZCode() map[string]any {

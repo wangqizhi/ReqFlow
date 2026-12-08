@@ -3,10 +3,10 @@ import { VerificationVersions } from './verification-versions';
 // ReqFlow 主界面 —— 移植自线上 app/page.tsx 的完整工作台逻辑，
 // 交互与状态流与线上一致；新增「帮助 / CLI 参考」入口。
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import {
   DEFAULT_BASELINE_TEMPLATE, DEFAULT_DELIVERY, DEFAULT_PUBLISH_TEMPLATE, DEFAULT_CONTEXT_RULES_LIMIT, MIN_CONTEXT_RULES_LIMIT, MAX_CONTEXT_RULES_LIMIT, buildPrompt, requirementSettings, unresolvedFailures, pendingCommitItems, pendingVerificationPublished, compareArchivedItems, mutationProjectIds, projectConcurrencyToken,
-  scheduledBatch, activeAIExecution, type CustomPromptTemplate, type Item, type Project, type Workspace
+  scheduledBatch, activeAIExecution, type Attachment, type CustomPromptTemplate, type Item, type Project, type Workspace
 } from '../core/domain';
 import { bridge, type PublishSession, type ServerAgentEntry } from './api';
 import { publishProject } from './publish';
@@ -113,6 +113,7 @@ export default function App() {
   const [executionClock, setExecutionClock] = useState(Date.now());
   const [releaseItem, setReleaseItem] = useState<Item | null>(null);
   const [chatRelease, setChatRelease] = useState<{ project: string; items: { id: string; number: string; run?: string; assignmentBatch?: string }[] } | null>(null);
+  const [chatRevert, setChatRevert] = useState<{ project: string; items: Item[] } | null>(null);
   const [archiveView, setArchiveView] = useState('items');
   const [scheduleMode, setScheduleMode] = useState('through');
   const [scheduleDate, setScheduleDate] = useState(localDate());
@@ -138,6 +139,9 @@ export default function App() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [note, setNote] = useState('');
+  const [returnImages, setReturnImages] = useState<Attachment[]>([]);
+  const [readingReturnImages, setReadingReturnImages] = useState(false);
+  const returnImageSession = useRef(0);
   const [fixedIdx, setFixedIdx] = useState<number[]>([]); // 二次退回时确认「已修复」的旧问题下标
   const [delivery, setDelivery] = useState('');
   const [verifyKind, setVerifyKind] = useState<'none' | 'exe' | 'url'>('none'); // 验证源类型（REQ-060）
@@ -895,22 +899,38 @@ export default function App() {
     if (!r.ok) notify(r.error || '打开验证源失败', 'err');
   }
 
+  async function readImages(files: FileList | File[], current: Attachment[]) {
+    if (current.length + files.length > 12) throw Error('每条需求最多保留 12 张图片');
+    let next = Math.max(0, ...current.map(a => Number(a.label.replace('图片', '')))) + 1;
+    const additions: Attachment[] = [];
+    for (const file of Array.from(files)) {
+      if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) || file.size > 10 * 1024 * 1024)
+        throw Error('支持 PNG/JPG/WebP/GIF，每张最多 10MB');
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(Error('读取图片失败'));
+        reader.readAsDataURL(file);
+      });
+      additions.push({ id: crypto.randomUUID(), label: '图片' + next++, name: file.name, dataUrl });
+    }
+    return additions;
+  }
+
+  function pastedImages(event: ClipboardEvent) {
+    const images = Array.from(event.clipboardData.items)
+      .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+      .map(item => item.getAsFile()).filter((file): file is File => !!file);
+    if (images.length) event.preventDefault();
+    return images;
+  }
+
   async function uploadImages(files: FileList | File[] | null) {
     if (!files?.length || uploading) return;
     setUploading(true);
     try {
-      const additions = [];
       const current = formRef.current.attachments || [];
-      if (current.length + files.length > 12) throw Error('最多上传 12 张图片');
-      let next = Math.max(0, ...current.map((a: any) => Number(a.label.replace('图片', '')))) + 1;
-      for (const file of Array.from(files)) {
-        if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) || file.size > 10 * 1024 * 1024)
-          throw Error('支持 PNG/JPG/WebP/GIF，每张最多 10MB');
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(Error('读取图片失败')); reader.readAsDataURL(file);
-        });
-        additions.push({ id: crypto.randomUUID(), label: '图片' + next++, name: file.name, dataUrl });
-      }
+      const additions = await readImages(files, current);
       change({ ...formRef.current, attachments: [...current, ...additions] });
     } catch (e: any) { notify(e.message, 'err'); }
     finally { setUploading(false); }
@@ -1168,7 +1188,7 @@ export default function App() {
     if (!binding || !p) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || mode === 'SETTINGS') return;
-      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || projectCommand || projectMenu || completeConfirm || assignModal || publishConfirm || dirConfirm || bulkConfirm || releaseItem || chatRelease || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
+      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || projectCommand || projectMenu || completeConfirm || assignModal || publishConfirm || dirConfirm || bulkConfirm || releaseItem || chatRelease || chatRevert || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('.xterm, [data-shortcut-capture="true"]')) return;
       if (!matchesShortcut(e, binding)) return;
@@ -1179,7 +1199,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, projectCommand, projectMenu, completeConfirm, assignModal, publishConfirm, dirConfirm, bulkConfirm, releaseItem, chatRelease, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
+  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, projectCommand, projectMenu, completeConfirm, assignModal, publishConfirm, dirConfirm, bulkConfirm, releaseItem, chatRelease, chatRevert, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
   // REQ-333：修改项目引导词或源内容变化后，一键重新排期覆盖当前排期表中的待开发需求（排除已归档与执行中）
   const rescheduleTargets = useMemo(() => {
     if (!stale || !p) return [];
@@ -1309,11 +1329,51 @@ export default function App() {
     setChatRelease(null);
     if (count) notify(`已释放 ${count} / ${items.length} 条任务并退回排期表`, count === items.length ? undefined : 'err');
   }
+  async function revertChatItems() {
+    if (!chatRevert || busyRef.current) return;
+    const { project, items } = chatRevert;
+    let count = 0;
+    for (const item of items) {
+      const current = workspaceRef.current?.projects.find(entry => entry.id === project);
+      const fresh = current?.items.find(entry => entry.id === item.id);
+      if (!current || !fresh || fresh.version !== item.version || fresh.archived ||
+        itemExecuting(fresh, agentSessions[project], current) ||
+        (fresh.status !== 'in_progress' && (fresh.status !== 'ready' || !scheduledBatch(current, fresh)))) break;
+      if (!await act({ op: 'revert', project, id: item.id, destination: 'pool' }, true)) break;
+      count++;
+    }
+    setChatRevert(null);
+    notify(`已退回 ${count} / ${items.length} 条需求`, count === items.length ? undefined : 'err');
+  }
+  function openReturnDialog(item: Item, kind: 'verify' | 'regress') {
+    returnImageSession.current++;
+    setReadingReturnImages(false);
+    setReturnImages([]);
+    setEditing(item);
+    setNote('');
+    setFixedIdx([]);
+    setModal(kind);
+  }
+  async function pasteReturnImages(event: ClipboardEvent) {
+    const files = pastedImages(event);
+    if (!files.length || readingReturnImages || busy || !editing) return;
+    const session = returnImageSession.current;
+    setReadingReturnImages(true);
+    try {
+      const additions = await readImages(files, [...(editing.attachments || []), ...returnImages]);
+      if (returnImageSession.current === session) setReturnImages(images => [...images, ...additions]);
+    } catch (error) {
+      if (returnImageSession.current === session) notify((error as Error).message, 'err');
+    } finally {
+      if (returnImageSession.current === session) setReadingReturnImages(false);
+    }
+  }
   async function returnFromVerification(destination: 'schedule' | 'pool') {
-    if (!editing) return;
+    if (!editing || readingReturnImages) return;
     const action = modal === 'verify' ? { op: 'verify', pass: false, fixed: fixedIdx } : { op: 'regress' };
-    if (await act({ ...action, id: editing.id, note, destination }, true)) {
+    if (await act({ ...action, id: editing.id, note, destination, attachments: returnImages }, true)) {
       setModal('');
+      setReturnImages([]);
       setSelected([]);
       notify(destination === 'pool' ? '已退回需求池' : '已退回排期表');
     }
@@ -1867,10 +1927,11 @@ export default function App() {
             onScheduleItems={ids => generate(ids)}
             onSubmitVerify={item => void submitItem(item)}
             onRevertItem={item => void revertItem(item)}
+            onRevertItems={items => setChatRevert({ project: p.id, items })}
             onReleaseItems={confirmChatRelease}
             onVerifyPass={item => void recordPass(item)}
-            onVerifyFail={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('verify'); }}
-            onReopenArchived={item => { setEditing(item); setNote(''); setFixedIdx([]); setModal('regress'); }}
+            onVerifyFail={item => openReturnDialog(item, 'verify')}
+            onReopenArchived={item => openReturnDialog(item, 'regress')}
             onCopyPrompt={items => void copyPrompt(items)}
             onOpenAssign={items => {
               if (!items.length || !p) return;
@@ -2072,7 +2133,7 @@ export default function App() {
                     </button>
                     <span className="archived-date">{archivedDate(i)}</span>
                     <div className="archived-item-actions">
-                      <button className="btn sm" disabled={busy} onClick={() => { setEditing(i); setNote(''); setModal('regress'); }}>重新打开</button>
+                      <button className="btn sm" disabled={busy} onClick={() => openReturnDialog(i, 'regress')}>重新打开</button>
                       <button className="btn sm" onClick={() => { setEditing(i); setModal('detail'); }}>查看详情</button>
                     </div>
                   </article>
@@ -2103,7 +2164,7 @@ export default function App() {
                               {unresolvedFailures(i).length > 1 ? (f.current ? '【新问题】' : '【仍未修复】') : ''}{f.note}
                             </p>
                           ))}
-                          <p>重新生成 Prompt 时会自动带上以上内容。</p>
+                          <p className="failure-hint">重新生成 Prompt 时会自动带上以上内容。</p>
                         </div>
                       )}
                       <div className="criteria" tabIndex={0} role="region" aria-label="验收条件">
@@ -2144,10 +2205,10 @@ export default function App() {
                         {i.status === 'pending_verification' && (
                           <>
                             <button className="btn accent" disabled={busy} onClick={() => recordPass(i)}>通过并归档</button>
-                            <button className="btn" disabled={busy} onClick={() => { setEditing(i); setNote(''); setFixedIdx([]); setModal('verify'); }}>未通过，退回</button>
+                            <button className="btn" disabled={busy} onClick={() => openReturnDialog(i, 'verify')}>未通过，退回</button>
                           </>
                         )}
-                        {i.status === 'archived' && <button className="btn" disabled={busy} onClick={() => { setEditing(i); setNote(''); setModal('regress'); }}>重新打开</button>}
+                        {i.status === 'archived' && <button className="btn" disabled={busy} onClick={() => openReturnDialog(i, 'regress')}>重新打开</button>}
                         </>}
                         {activeAIExecution(i) && <button className="btn primary" disabled={busy} onClick={() => submitItem(i)}>提交验证</button>}
                         {activeAIExecution(i) && <button className="btn" disabled={busy} onClick={() => setReleaseItem(i)}>释放任务</button>}
@@ -2216,6 +2277,16 @@ export default function App() {
           <p>确认 {releaseItem.number} 的 {releaseItem.aiExecution && clientLabels[releaseItem.aiExecution.client]} 已停止执行后释放。释放后其他 AI 可以领取，原运行记录将不能再提交完成。</p>
           <div className="settings-actions"><button className="btn" disabled={busy} onClick={() => setReleaseItem(null)}>取消</button><button className="btn primary" disabled={busy} onClick={async () => { if (await act({ op: 'executionRelease', id: releaseItem.id, run: releaseItem.aiExecution?.runId, note: '用户手动释放中断任务' })) { setReleaseItem(null); notify('任务已释放，可重新领取'); } }}>确认释放</button></div>
         </div></div>}
+      {chatRevert && <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="chat-revert-title">
+        <div className="dialog">
+          <div className="dialog-head"><h3 id="chat-revert-title">确认批量退回</h3></div>
+          <p>将选中的 {chatRevert.items.length} 条需求退回需求池。</p>
+          <div className="settings-actions">
+            <button className="btn" disabled={busy} onClick={() => setChatRevert(null)}>取消</button>
+            <button className="btn primary" disabled={busy} onClick={() => void revertChatItems()}>确认退回</button>
+          </div>
+        </div>
+      </div>}
       {chatRelease && <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="chat-release-title">
         <div className="dialog">
           <div className="dialog-head"><h3 id="chat-release-title">{chatRelease.items.length === 1 ? '确认释放任务' : '确认批量释放任务'}</h3></div>
@@ -2564,9 +2635,9 @@ export default function App() {
                 <label className="field">需求说明 · Ctrl+V 可粘贴截图
                   <FileMentionTextarea inputRef={bodyInput} root={p?.dir || ''} label="需求说明" rows={4} value={form.body} onChange={(body) => change({ ...form, body })}
                     onPaste={(e) => {
-                      const images = Array.from(e.clipboardData.items).filter((item) => item.kind === 'file' && item.type.startsWith('image/')).map((item) => item.getAsFile()).filter((file): file is File => !!file);
+                      const images = pastedImages(e);
                       if (!images.length) return;
-                      e.preventDefault(); setAdvanced(true); void uploadImages(images);
+                      setAdvanced(true); void uploadImages(images);
                     }}
                     placeholder={form.type === 'bug' ? '复现步骤、实际表现与预期行为' : '描述要实现的行为、约束或目标指标'} />
                 </label>
@@ -2789,27 +2860,29 @@ export default function App() {
                     ))}
                   </div>
                 )}
-                <label className="field">{unresolvedFailures(editing).length ? '新增问题（选填）' : '未通过的内容（选填）'}
-                  <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)}
-                    placeholder={unresolvedFailures(editing).length
-                      ? '描述本次新出现的问题；之前的问题用上方选项确认状态'
-                      : '描述哪里未通过，会自动带入下一轮 Prompt；也可以留空'} />
-                </label>
-                <div className="editor-footer">
-                  <button type="button" className="btn" disabled={busy} onClick={() => void closeModal()}>取消</button>
-                  <button className="btn" disabled={busy} onClick={() => void returnFromVerification('pool')}>退回需求池</button>
-                  <button className="btn primary" disabled={busy} onClick={() => void returnFromVerification('schedule')}>退回排期表</button>
-                </div>
               </>
             )}
 
-            {modal === 'regress' && (
+            {(modal === 'verify' || modal === 'regress') && editing && (
               <>
-                <label className="field">回归问题（选填）<textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} /></label>
+                <label className="field">
+                  {modal === 'regress' ? '回归问题' : unresolvedFailures(editing).length ? '新增问题' : '未通过的内容'}（选填）
+                  <textarea rows={3} value={note} onChange={e => setNote(e.target.value)} onPaste={pasteReturnImages}
+                    placeholder="描述问题，也可按 Ctrl+V 粘贴截图" />
+                </label>
+                {readingReturnImages && <p className="settings-hint" role="status">正在读取截图…</p>}
+                {returnImages.length > 0 && <div className="requirement-advanced">
+                  <div className="attachment-grid">{returnImages.map(image => <figure key={image.id}>
+                    <AttachmentImage attachment={image} alt={image.label + ' · ' + image.name} />
+                    <figcaption title={image.name}>{image.label} · {image.name}</figcaption>
+                    <button type="button" className="btn sm" disabled={busy || readingReturnImages}
+                      onClick={() => setReturnImages(images => images.filter(entry => entry.id !== image.id))}>移除 {image.label}</button>
+                  </figure>)}</div>
+                </div>}
                 <div className="editor-footer">
                   <button type="button" className="btn" disabled={busy} onClick={() => void closeModal()}>取消</button>
-                  <button className="btn" disabled={busy} onClick={() => void returnFromVerification('pool')}>退回需求池</button>
-                  <button className="btn primary" disabled={busy} onClick={() => void returnFromVerification('schedule')}>退回排期表</button>
+                  <button className="btn" disabled={busy || readingReturnImages} onClick={() => void returnFromVerification('pool')}>退回需求池</button>
+                  <button className="btn primary" disabled={busy || readingReturnImages} onClick={() => void returnFromVerification('schedule')}>退回排期表</button>
                 </div>
               </>
             )}

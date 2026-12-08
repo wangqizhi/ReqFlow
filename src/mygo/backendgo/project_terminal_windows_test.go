@@ -55,3 +55,45 @@ func TestProjectConsoleSurvivesLauncherAndCommandExit(t *testing.T) {
 		t.Fatalf("console exited after command: %v %s", err, output)
 	}
 }
+
+func TestProjectConsolesCloseIndependently(t *testing.T) {
+	start := func() (int, string) {
+		t.Helper()
+		root := t.TempDir()
+		marker := filepath.Join(root, "console.txt")
+		literal := "'" + strings.ReplaceAll(marker, "'", "''") + "'"
+		code := `Add-Type -Name ConsoleWindow -Namespace ReqFlow -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();'; "$PID|$([ReqFlow.ConsoleWindow]::GetConsoleWindow().ToInt64())" | Set-Content -LiteralPath ` + literal
+		if err := launchProjectConsole(root, code); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(12 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			content, _ := os.ReadFile(marker)
+			pidText, handle, ok := strings.Cut(strings.TrimSpace(string(content)), "|")
+			pid, err := strconv.Atoi(pidText)
+			if ok && err == nil && pid > 0 {
+				t.Cleanup(func() {
+					if process, err := os.FindProcess(pid); err == nil {
+						_ = process.Kill()
+					}
+				})
+				if handle == "" || handle == "0" {
+					t.Fatal("project CLI had no console")
+				}
+				return pid, handle
+			}
+		}
+		t.Fatal("project console did not initialize")
+		return 0, ""
+	}
+	first, firstWindow := start()
+	second, secondWindow := start()
+	if firstWindow == secondWindow {
+		t.Fatal("project CLIs share a console")
+	}
+	command := fmt.Sprintf(`$ErrorActionPreference='Stop'; Add-Type -Name ConsoleWindow -Namespace ReqFlow -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);'; if (-not [ReqFlow.ConsoleWindow]::PostMessage([IntPtr]%s, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'Close failed' }; Wait-Process -Id %d -Timeout 10 -ErrorAction SilentlyContinue; if (Get-Process -Id %d -ErrorAction SilentlyContinue) { throw 'First CLI still running' }; Get-Process -Id %d | Out-Null`, firstWindow, first, first, second)
+	check := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
+	desktopHideCommand(check)
+	if output, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("closing one console affected the other: %v %s", err, output)
+	}
+}

@@ -1,7 +1,7 @@
 import { ServerAgentPage } from './server-agent';
 import protocol from '../../docs/mod-protocol.md?raw';
 import { bridge, type LocalAgent } from './api';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, Copy } from './icons';
 import { AGENT_MENTION, useAssignSetting } from './assignment';
 import { useTerminalSetting } from './publish-terminal';
@@ -44,6 +44,9 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
   // REQ-405：Codex 与 Antigravity (agy) 指派时可指定模型与思考等级，留空遵从 CLI 配置。
   const agentLaunch = useAgentLaunch(tab === 'agents');
   const [enabled, setEnabled] = useState<string[]>([]), [agents, setAgents] = useState<LocalAgent[]>([]), [busy, setBusy] = useState(false), [error, setError] = useState(''), [loaded, setLoaded] = useState(false);
+  const updating = useRef(new Set<string>());
+  const [operations, setOperations] = useState<Record<string, { pending: boolean; message: string; failed?: boolean }>>({});
+  const [updatingAll, setUpdatingAll] = useState(false);
   const [detecting, setDetecting] = useState(false), [probedAt, setProbedAt] = useState(0), [probeError, setProbeError] = useState('');
   const [labBusyId, setLabBusyId] = useState(''), [labStatus, setLabStatus] = useState(''), [labError, setLabError] = useState('');
   const [backend, setBackend] = useState(''), [migrating, setMigrating] = useState(false);
@@ -87,10 +90,31 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
     return () => window.removeEventListener('focus', onFocus);
   }, [tab, runDetect]);
   async function detect() { if (detecting || !bridge.detectLocalAgents) return; agentLaunch.refreshModels(); await runDetect(true); }
-  async function install(id: string) {
-    if (busy) return; setBusy(true); setError('');
-    try { const r = await bridge.installLocalAgent?.(id); if (!r?.ok) throw Error(r?.error || '安装仅 Go 桌面版可用'); await runDetect(true); }
-    catch (e: any) { setError(e.message); } finally { setBusy(false); }
+  const updateTargets = agents.filter(agent => agent.installed && (agent.package || agent.id === 'agy' || agent.canUpdate));
+  async function install(id: string, isUpdate: boolean) {
+    if (updating.current.has(id)) return;
+    updating.current.add(id);
+    setOperations(prev => ({ ...prev, [id]: { pending: true, message: '' } }));
+    try {
+      const result = await bridge.installLocalAgent?.(id);
+      if (!result?.ok) throw Error(result?.error || '安装与更新仅 Go 桌面版可用');
+      setOperations(prev => ({ ...prev, [id]: { pending: false, message: result.message || (isUpdate ? '更新命令已完成' : '安装完成') } }));
+    } catch (error) {
+      setOperations(prev => ({ ...prev, [id]: { pending: false, message: (error as Error).message, failed: true } }));
+    } finally {
+      updating.current.delete(id);
+      // An in-flight probe may have read the old version before the update.
+      if (!updating.current.size) {
+        await agentProbeRunning?.catch(() => {});
+        await runDetect(true);
+      }
+    }
+  }
+  async function updateAll() {
+    if (updatingAll || !updateTargets.length) return;
+    setUpdatingAll(true);
+    try { await Promise.all(updateTargets.map(agent => install(agent.id, true))); }
+    finally { setUpdatingAll(false); }
   }
   async function configure(id: string, value: boolean) { if (busy) return; const next = value ? [...enabled, id] : enabled.filter(x => x !== id); setBusy(true); setError(''); try { const r = await bridge.saveLocalAgents?.(next); if (!r?.ok) throw Error(r?.error || '配置仅桌面版可用'); setEnabled(next); window.dispatchEvent(new Event('reqflow-agents-changed')); } catch (e: any) { setError(e.message); } finally { setBusy(false); } }
   async function copyMention(mention: string, name: string) { try { await navigator.clipboard.writeText(mention); setLabStatus(name + ' Agent 引用已复制到剪贴板。'); } catch { setLabStatus('复制失败，请手动复制下方引用。'); } }
@@ -111,6 +135,9 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
         <p className="settings-hint">打开本页会自动检测系统里的 Agent 是否已安装、版本是否需要更新；结果缓存 5 分钟，窗口重新获得焦点或点击「重新检测」会刷新。配置后可以在「提交验证」弹窗中指派（需先在实验室打开「指派」）。Codex 默认可指派；其他 Agent 在此开启后出现在指派选项中。Codex 与 Antigravity (agy) 可指定指派时使用的模型与思考等级，留空遵从 CLI 配置。</p>
         <div className="settings-actions">
           <button className="btn" disabled={detecting || !bridge.detectLocalAgents} onClick={() => void detect()}>{detecting ? '检测中…' : '重新检测'}</button>
+          <button className="btn primary" disabled={!updateTargets.length || !bridge.installLocalAgent || updatingAll} onClick={() => void updateAll()}>
+            {updatingAll ? '批量更新中…' : '一键更新'}
+          </button>
         </div>
         <p className="settings-hint agent-detect-status" role="status">{detectStatus}</p>
         {error && <p role="alert">{error}</p>}
@@ -119,6 +146,7 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
         {agentLaunch.error && <p role="alert">{agentLaunch.error}</p>}
         {AGENT_CATALOG.map(([id, name, pkg]) => {
           const agent = agents.find(a => a.id === id);
+          const operation = operations[id];
           const state = agent ? (agent.installed ? '已安装 · ' + (agent.version || '版本未知') : '未检测到可用安装') : (detecting ? '检测中…' : '尚未检测');
           const detail = [agent?.latest ? '最新版本 ' + agent.latest + ' · ' + (agent.update === undefined ? '版本比较未知' : agent.update ? '有可用更新' : '已是最新') : agent?.registryError || '', agent?.error || ''].filter(Boolean).join(' · ');
           const observingUsage = agentUsage.settings?.enabled.includes(id) ?? false;
@@ -148,7 +176,16 @@ export function ModsPage({ tab, projectDir, onUpdateCountChange, notify, agentUs
               <p className="settings-hint">查询使用本机环境变量 <code>ZAI_API_KEY</code>。</p>
             </>}
             {id === 'dsh' && observingUsage && <p className="settings-hint">查询使用本机环境变量 <code>DEEPSEEK_API_KEY</code>。</p>}
-            {pkg ? <div className="settings-actions"><button className="btn" disabled={busy || !bridge.installLocalAgent} onClick={() => void install(id)}>{busy ? '处理中…' : agent?.installed ? '更新到最新版' : '安装'}</button><code>npm install -g {pkg}@latest</code></div> : id === 'agy' ? <p className="settings-hint">仅检测本机 <code>agy</code> 命令；请使用 Antigravity 官方安装方式或运行 <code>agy update</code> 更新。指派后在交互终端以完全控制模式启动 <code>agy</code>，需安装并启用 <code>reqflow-agent-antigravity</code> 插件自动领取与回写需求。</p> : <p className="settings-hint">仅检测官方安装；请使用 ZCode 官方安装程序。自定义入口可设置 REQFLOW_ZCODE_CLI。指派采用任务日志模式（build 权限），不支持继续输入；请先在 ZCode 完成模型与登录配置。</p>}
+            {(pkg || id === 'agy' || agent?.canUpdate) && <div className="settings-actions">
+              <button className="btn" disabled={operation?.pending || !bridge.installLocalAgent || (id === 'agy' && !agent?.installed)}
+                onClick={() => void install(id, agent?.installed === true)}>
+                {operation?.pending ? '处理中…' : agent?.installed || id === 'agy' ? '更新到最新版' : '安装'}
+              </button>
+              <code>{pkg ? `npm install -g ${pkg}@latest` : id === 'agy' ? 'agy update' : 'winget upgrade ZhipuAI.ZCode'}</code>
+            </div>}
+            {operation?.message && <p className="settings-hint" role={operation.failed ? 'alert' : 'status'}>{operation.message}</p>}
+            {id === 'agy' && <p className="settings-hint">首次安装请使用 Antigravity 官方安装方式。指派后在交互终端以完全控制模式启动 <code>agy</code>，需安装并启用 <code>reqflow-agent-antigravity</code> 插件自动领取与回写需求。</p>}
+            {id === 'zcode' && <p className="settings-hint">{agent?.canUpdate ? '通过 WinGet 更新官方桌面应用及其 CLI。' : '可在 ZCode 官方应用中检查更新。自定义 CLI 请按原安装方式更新。'} 指派前请先在 ZCode 完成模型与登录配置。</p>}
           </section>;
         })}
         <p className="settings-hint">Codex / Pi / Claude Code / DeepSeek Harness / Antigravity (agy) 使用交互终端；ZCode 显示任务日志（headless 一次执行、不支持继续输入），完成状态以插件回写为准。OpenCode 支持配置、检测与安装，指派执行适配尚未开放。DeepSeek Harness 的交互终端先执行指派任务，之后可在同一终端继续输入；使用 headless profile，需在该 profile 安装 reqflow-agent-dsh 插件并配置模型，详见插件 README。</p>

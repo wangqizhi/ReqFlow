@@ -94,7 +94,10 @@ func launchProjectConsole(root, scriptText string) error {
 	// 用当前用户的全新环境启动，避免继承 ReqFlow 启动来源（如 Codex）的 NO_COLOR、TERM=dumb，
 	// 否则终端中的 Claude Code 等 CLI 会失去颜色。
 	env := desktopUserEnvironment()
-	script := "$ErrorActionPreference='Stop'; Start-Process -FilePath " + quote(projectShellPath(env)) + " -WorkingDirectory " + quote(root) + " -WindowStyle Normal -ArgumentList '-NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -EncodedCommand " + encoded + "'"
+	// Explicitly start a dedicated Console Host so the system's default
+	// terminal cannot combine sessions from different projects in one window.
+	arguments := `"` + projectShellPath(env) + `" -NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -EncodedCommand ` + encoded
+	script := "$ErrorActionPreference='Stop'; Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'conhost.exe') -WorkingDirectory " + quote(root) + " -WindowStyle Normal -ArgumentList " + quote(arguments)
 	cmd := exec.Command("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script)
 	cmd.Env = env
 	desktopHideCommand(cmd)

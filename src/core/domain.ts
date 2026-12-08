@@ -5,6 +5,27 @@ import { validateRemote, type RemoteSettings } from './remote';
 import { validateDate } from './dates';
 /** 图片附件：上传时为 dataUrl；保存后图片外置到数据目录，只保留 path（界面按需读取）。 */
 export type Attachment = { id: string; label: string; name: string; dataUrl?: string; path?: string };
+
+function validateAttachments(attachments: Attachment[]) {
+  if (!Array.isArray(attachments) || attachments.length > 12 || attachments.some((x) =>
+    !x || !/^[a-zA-Z0-9-]+$/.test(x.id) || !/^图片[1-9]\d*$/.test(x.label) || typeof x.name !== 'string' ||
+    (x.dataUrl
+      ? typeof x.dataUrl !== 'string' || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(x.dataUrl) || x.dataUrl.length > 14 * 1024 * 1024
+      : typeof x.path !== 'string' || !/[a-zA-Z0-9-]+-[a-f0-9]{16}\.(png|jpeg|webp|gif)$/.test(x.path))
+  ) || new Set(attachments.map((x) => x.label)).size !== attachments.length || new Set(attachments.map((x) => x.id)).size !== attachments.length)
+    throw new Error('图片附件无效（最多 12 张，每张最多 10MB，支持 PNG/JPG/WebP/GIF）');
+}
+
+function returnNote(item: Item, action: { note?: unknown; attachments?: Attachment[] }) {
+  const note = String(action.note || '');
+  if (action.attachments === undefined) return note;
+  if (!Array.isArray(action.attachments)) throw new Error('图片附件无效');
+  if (!action.attachments.length) return note;
+  const attachments = [...(item.attachments || []), ...action.attachments];
+  validateAttachments(attachments);
+  item.attachments = attachments;
+  return (note + '\n截图：' + action.attachments.map(attachment => attachment.label).join('、')).trim();
+}
 export type AIExecution = { runId: string; client: 'codex' | 'zcode' | 'pi' | 'claude-code' | 'dsh' | 'opencode' | 'antigravity'; startedAt: string; version: number; batchId: string; endedAt?: string; outcome?: 'completed' | 'released'; durationMs?: number };
 export const activeAIExecution = (i: Item) => i.aiExecution?.runId && !i.aiExecution.endedAt ? i.aiExecution : undefined;
 function finishAIExecution(i: Item, now: string, outcome: 'completed' | 'released') {
@@ -826,13 +847,7 @@ async function applyOperation(s: Workspace, a: any) {
             .map((x) => x.trim())
             .filter(Boolean);
     const attachments: Attachment[] = a.attachments === undefined ? (existing?.attachments || []) : a.attachments;
-    if (!Array.isArray(attachments) || attachments.length > 12 || attachments.some((x) =>
-      !x || !/^[a-zA-Z0-9-]+$/.test(x.id) || !/^图片[1-9]\d*$/.test(x.label) || typeof x.name !== 'string' ||
-      (x.dataUrl
-        ? typeof x.dataUrl !== 'string' || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(x.dataUrl) || x.dataUrl.length > 14 * 1024 * 1024
-        : typeof x.path !== 'string' || !/[a-zA-Z0-9-]+-[a-f0-9]{16}\.(png|jpeg|webp|gif)$/.test(x.path))
-    ) || new Set(attachments.map((x) => x.label)).size !== attachments.length || new Set(attachments.map((x) => x.id)).size !== attachments.length)
-      throw new Error('图片附件无效（最多 12 张，每张最多 10MB，支持 PNG/JPG/WebP/GIF）');
+    validateAttachments(attachments);
     // 默认不带计划日期；只有调用方显式传入日期（如用户在日期控件点选）才记录
     const scheduledDate = a.scheduledDate === undefined ? existing?.scheduledDate : validateDate(a.scheduledDate);
     let title = a.title === undefined ? (existing?.title ?? '') : String(a.title).trim();
@@ -1080,7 +1095,7 @@ async function applyOperation(s: Workspace, a: any) {
     i.history.unshift({
       event: a.pass ? '验证通过' : '验证失败',
       time: now,
-      note: String(a.note || ''),
+      note: a.pass ? String(a.note || '') : returnNote(i, a),
       confirmation: '用户手动确认',
       version: i.version
     });
@@ -1098,7 +1113,7 @@ async function applyOperation(s: Workspace, a: any) {
   }
   if (a.op === 'regress') {
     if (!i.archived && i.status !== 'archived') throw new Error('需求尚未归档');
-    i.history.unshift({ event: '回归退回', time: now, note: String(a.note || '') });
+    i.history.unshift({ event: '回归退回', time: now, note: returnNote(i, a) });
     i.status = 'ready';
     i.archived = false;
     i.version++;

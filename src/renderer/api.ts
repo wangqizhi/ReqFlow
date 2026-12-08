@@ -91,7 +91,7 @@ export type ServerAgentEntry = {
 };
 export type ServerAgentDraft = Partial<ServerAgentEntry> & { token?: string };
 
-export type LocalAgent = { id: string; name: string; command: string; package: string; installed: boolean; version?: string; latest?: string; update?: boolean; error?: string; registryError?: string };
+export type LocalAgent = { id: string; name: string; command: string; package: string; installed: boolean; version?: string; latest?: string; update?: boolean; canUpdate?: boolean; error?: string; registryError?: string };
 export type AgentUsageSettings = { enabled: string[]; zcodeRegion: 'cn' | 'global' };
 export type AgentUsageSettingsPatch = { agent: string; enabled: boolean } | { zcodeRegion: AgentUsageSettings['zcodeRegion'] };
 /** 开启了用量观测的 API 型 AI 配置；密钥不下发到界面。 */
@@ -151,7 +151,7 @@ export interface ReqFlowBridge {
   getAgentLaunchOptions?(): Promise<AgentLaunchResult>;
   saveAgentLaunchOptions?(patch: AgentLaunchPatch): Promise<AgentLaunchResult>;
   getAgentModels?(agent: string): Promise<AgentModelsResult>;
-  installLocalAgent?(id: string): Promise<{ ok: boolean; error?: string }>;
+  installLocalAgent?(id: string): Promise<{ ok: boolean; error?: string; message?: string }>;
   detectLocalAgents?(): Promise<{ ok: boolean; agents?: LocalAgent[]; error?: string }>;
   updateState?(): Promise<UpdateState>;
   checkUpdate?(): Promise<UpdateState>;

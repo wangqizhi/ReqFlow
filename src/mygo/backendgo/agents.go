@@ -20,7 +20,8 @@ import (
 var aiAgentDefinitions = []map[string]any{{"id": "codex", "name": "Codex", "command": "codex", "package": "@openai/codex"}, {"id": "zcode", "name": "ZCode", "command": "zcode", "package": ""}, {"id": "opencode", "name": "OpenCode", "command": "opencode", "package": "opencode-ai"}, {"id": "pi", "name": "pi", "command": "pi", "package": "@earendil-works/pi-coding-agent"}, {"id": "claude-code", "name": "Claude Code", "command": "claude", "package": "@anthropic-ai/claude-code"}, {"id": "dsh", "name": "DeepSeek Harness", "command": "dsh", "package": "@deepseek-ai/dsh"}, {"id": "agy", "name": "Antigravity (agy)", "command": "agy", "package": ""}}
 var aiAgentVersion = regexp.MustCompile(`\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b`)
 var aiSimpleVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
-var agentInstallMu sync.Mutex
+var agentInstallLocks sync.Map
+var agentNPMInstallMu sync.Mutex
 
 func aiValidAgent(id string) bool {
 	return id == "codex" || id == "zcode" || id == "opencode" || id == "pi" || id == "claude-code" || id == "dsh" || id == "agy"
@@ -181,21 +182,52 @@ func (b *Backend) invokeAgents(channel string, args []any) (any, error) {
 				pkg = aiString(d["package"])
 			}
 		}
-		if pkg == "" {
+		if id == "zcode" {
+			if !zcodeDesktopUpdateAvailable() {
+				return nil, errors.New("此 ZCode 入口无法通过 WinGet 更新，请检查官方应用或自定义 CLI 的安装来源")
+			}
+		} else if pkg == "" && id != "agy" {
 			return nil, errors.New("此 Agent 不支持自动安装，请使用官方安装程序")
 		}
-		agentInstallMu.Lock()
-		defer agentInstallMu.Unlock()
+		lock, _ := agentInstallLocks.LoadOrStore(id, &sync.Mutex{})
+		if !lock.(*sync.Mutex).TryLock() {
+			return nil, errors.New("此 Agent 正在安装或更新")
+		}
+		defer lock.(*sync.Mutex).Unlock()
+		// npm commands write to a shared global prefix. Keep them serialized,
+		// while native updaters can run independently.
+		if pkg != "" {
+			agentNPMInstallMu.Lock()
+			defer agentNPMInstallMu.Unlock()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "npm", "install", "-g", pkg+"@latest")
-		if runtime.GOOS == "windows" {
+		var cmd *exec.Cmd
+		switch {
+		case id == "agy":
+			cmd = exec.CommandContext(ctx, "agy", "update")
+		case id == "zcode":
+			cmd = exec.CommandContext(ctx, "winget", "upgrade", "--id", "ZhipuAI.ZCode", "--exact", "--source", "winget", "--silent", "--disable-interactivity")
+		case runtime.GOOS == "windows":
 			cmd = exec.CommandContext(ctx, "cmd.exe", "/d", "/s", "/c", "npm install -g "+pkg+"@latest")
+		default:
+			cmd = exec.CommandContext(ctx, "npm", "install", "-g", pkg+"@latest")
 		}
 		aiHideCommand(cmd)
 		cmd.Stdout = io.Discard
 		cmd.Stderr = io.Discard
 		if err := cmd.Run(); err != nil {
+			if id == "zcode" {
+				const noApplicableUpdate = 0x8A15002B
+				var exit *exec.ExitError
+				if errors.As(err, &exit) && uint32(exit.ExitCode()) == noApplicableUpdate {
+					return desktopOK(map[string]any{"message": "WinGet 暂无适用更新"}), nil
+				}
+				return nil, errors.New("WinGet 更新 ZCode 失败，请在 ZCode 中检查更新")
+			}
+			if id == "agy" {
+				return nil, errors.New("agy 更新失败，请检查 CLI 安装、网络与安装权限，或在终端运行 agy update 查看详情")
+			}
 			return nil, errors.New("安装 / 更新失败，请检查 Node.js、npm、网络与安装权限后重试")
 		}
 		return map[string]any{"ok": true}, nil
@@ -209,6 +241,9 @@ func (b *Backend) invokeAgents(channel string, args []any) (any, error) {
 				result := aiCloneMap(d)
 				for k, v := range ProbeAgent(aiString(d["command"])) {
 					result[k] = v
+				}
+				if d["id"] == "zcode" {
+					result["canUpdate"] = result["installed"] == true && zcodeDesktopUpdateAvailable()
 				}
 				if aiString(d["package"]) == "" {
 					results[index] = result

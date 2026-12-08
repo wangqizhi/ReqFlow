@@ -1815,6 +1815,14 @@ func coreApplyOperation(s, a map[string]any) error {
 		if pass && (!coreHas(i, "executionVersion") || coreNum(i["executionVersion"]) != coreNum(i["version"])) {
 			return errors.New("需求版本已变化，请重新实现后验证")
 		}
+		note := coreString(a["note"])
+		if !pass {
+			var err error
+			note, err = coreReturnNote(i, a)
+			if err != nil {
+				return err
+			}
+		}
 		if !pass && coreHas(a, "fixed") {
 			fixed, ok := a["fixed"].([]any)
 			if !ok {
@@ -1839,7 +1847,7 @@ func coreApplyOperation(s, a map[string]any) error {
 		if pass {
 			event = "验证通过"
 		}
-		coreHistory(i, map[string]any{"event": event, "time": now, "note": coreString(a["note"]), "confirmation": "用户手动确认", "version": i["version"]})
+		coreHistory(i, map[string]any{"event": event, "time": now, "note": note, "confirmation": "用户手动确认", "version": i["version"]})
 		if pass {
 			i["status"] = "archived"
 			i["archived"] = true
@@ -1855,7 +1863,11 @@ func coreApplyOperation(s, a map[string]any) error {
 		if !coreTruthy(i["archived"]) && i["status"] != "archived" {
 			return errors.New("需求尚未归档")
 		}
-		coreHistory(i, map[string]any{"event": "回归退回", "time": now, "note": coreString(a["note"])})
+		note, err := coreReturnNote(i, a)
+		if err != nil {
+			return err
+		}
+		coreHistory(i, map[string]any{"event": "回归退回", "time": now, "note": note})
 		i["status"] = "ready"
 		i["archived"] = false
 		i["version"] = coreNum(i["version"]) + 1
@@ -1872,6 +1884,51 @@ func coreApplyOperation(s, a map[string]any) error {
 	}
 	return errors.New("未知操作")
 }
+func coreReturnNote(item, action map[string]any) (string, error) {
+	note := coreString(action["note"])
+	if !coreHas(action, "attachments") {
+		return note, nil
+	}
+	additions, ok := action["attachments"].([]any)
+	if !ok {
+		return "", errors.New("图片附件无效")
+	}
+	if len(additions) == 0 {
+		return note, nil
+	}
+	attachments := append(append([]any{}, coreList(item["attachments"])...), additions...)
+	if err := coreValidateAttachments(attachments); err != nil {
+		return "", err
+	}
+	labels := make([]string, 0, len(additions))
+	for _, attachment := range additions {
+		labels = append(labels, coreString(coreMap(attachment)["label"]))
+	}
+	item["attachments"] = attachments
+	return strings.TrimSpace(note + "\n截图：" + strings.Join(labels, "、")), nil
+}
+
+func coreValidateAttachments(attachments any) error {
+	list, ok := attachments.([]any)
+	if !ok || len(list) > 12 {
+		return errors.New("图片附件无效（最多 12 张，每张最多 10MB，支持 PNG/JPG/WebP/GIF）")
+	}
+	ids, labels := map[string]bool{}, map[string]bool{}
+	for _, v := range list {
+		x := coreMap(v)
+		id, label := coreString(x["id"]), coreString(x["label"])
+		_, nameok := x["name"].(string)
+		url, urlok := x["dataUrl"].(string)
+		stored := (!urlok || url == "") && coreAttachmentFilePattern.MatchString(filepath.Base(coreString(x["path"])))
+		if !nameok || (!stored && (!urlok || !coreImagePattern.MatchString(url) || len(url) > 14*1024*1024)) || !coreAttachmentIDPattern.MatchString(id) || !coreAttachmentLabelPattern.MatchString(label) || ids[id] || labels[label] {
+			return errors.New("图片附件无效（最多 12 张，每张最多 10MB，支持 PNG/JPG/WebP/GIF）")
+		}
+		ids[id] = true
+		labels[label] = true
+	}
+	return nil
+}
+
 func coreApplyItem(p, a map[string]any, now string) error {
 	existing := coreFind(coreList(p["items"]), a["id"])
 	value := func(k string, defaultValue any) any {
@@ -1897,23 +1954,8 @@ func coreApplyItem(p, a map[string]any, now string) error {
 		}
 	}
 	attachments := value("attachments", []any{})
-	list, ok := attachments.([]any)
-	if !ok || len(list) > 12 {
-		return errors.New("图片附件无效（最多 12 张，每张最多 10MB，支持 PNG/JPG/WebP/GIF）")
-	}
-	ids, labels := map[string]bool{}, map[string]bool{}
-	for _, v := range list {
-		x := coreMap(v)
-		id, label := coreString(x["id"]), coreString(x["label"])
-		_, nameok := x["name"].(string)
-		url, urlok := x["dataUrl"].(string)
-		// 已外置的图片只保留 path（数据目录 images/ 下的附件文件），不再携带 dataUrl。
-		stored := (!urlok || url == "") && coreAttachmentFilePattern.MatchString(filepath.Base(coreString(x["path"])))
-		if !nameok || (!stored && (!urlok || !coreImagePattern.MatchString(url) || len(url) > 14*1024*1024)) || !coreAttachmentIDPattern.MatchString(id) || !coreAttachmentLabelPattern.MatchString(label) || ids[id] || labels[label] {
-			return errors.New("图片附件无效（最多 12 张，每张最多 10MB，支持 PNG/JPG/WebP/GIF）")
-		}
-		ids[id] = true
-		labels[label] = true
+	if err := coreValidateAttachments(attachments); err != nil {
+		return err
 	}
 	date := existing["scheduledDate"]
 	if coreHas(a, "scheduledDate") {

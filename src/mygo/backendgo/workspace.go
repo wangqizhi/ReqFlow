@@ -132,7 +132,19 @@ func (s *WorkspaceService) Mutate(action map[string]any, expectedVersion *int64)
 		if e != nil {
 			return nil, e
 		}
-		if e = Apply(state, action); e != nil {
+		localAction := action
+		// A return can generate its next batch in the same operation. Store
+		// new images first so that batch's saved prompt contains paths.
+		if coreHas(action, "attachments") && (action["op"] == "regress" || (action["op"] == "verify" && action["pass"] == false)) {
+			if e = coreValidateAttachments(action["attachments"]); e != nil {
+				return nil, e
+			}
+			localAction = coreMap(coreDeepCopy(action))
+			if _, e = materializeTree(s.imagesDir(), localAction, true); e != nil {
+				return nil, e
+			}
+		}
+		if e = Apply(state, localAction); e != nil {
 			return nil, e
 		}
 		after, e := s.materializeProjects(state)
