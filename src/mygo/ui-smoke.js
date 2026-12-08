@@ -1282,6 +1282,56 @@
       textarea.dispatchEvent(key('c'));
       await waitFor(() => pasted.includes('\x03'));
       checks.terminalPaste = { ok: noMenu && !document.querySelector('.terminal-copy-menu') };
+      pasted.length = 0;
+      const imeWait = () => new Promise(resolve => setTimeout(resolve, 20));
+      textarea.focus();
+      textarea.value = "ni'hao";
+      textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+      textarea.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: "ni'hao" }));
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', code: 'Backspace', keyCode: 8, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: "ni'ha" }));
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', keyCode: 79, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: "ni'hao" }));
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', keyCode: 32, bubbles: true, cancelable: true }));
+      textarea.value = '你好';
+      textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好' }));
+      textarea.dispatchEvent(new KeyboardEvent('keypress', { key: ' ', code: 'Space', charCode: 32, keyCode: 32, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', keyCode: 32, bubbles: true, cancelable: true }));
+      await imeWait();
+      const clearedAfterCommit = textarea.value === '';
+      textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+      textarea.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: "ni'hao'ma" }));
+      textarea.value = '你好';
+      textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好' }));
+      textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+      textarea.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: 'ma' }));
+      textarea.value = '你好吗';
+      textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '吗' }));
+      textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+      textarea.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: 'dd' }));
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }));
+      textarea.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+      await imeWait();
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', code: 'Comma', keyCode: 229, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '，' }));
+      textarea.dispatchEvent(new KeyboardEvent('keyup', { key: ',', code: 'Comma', keyCode: 188, bubbles: true, cancelable: true }));
+      await imeWait();
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', code: 'Backspace', keyCode: 229, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new KeyboardEvent('keyup', { key: 'Backspace', code: 'Backspace', keyCode: 8, bubbles: true, cancelable: true }));
+      await imeWait();
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'A', code: 'KeyA', keyCode: 65, shiftKey: true, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new KeyboardEvent('keypress', { key: 'A', code: 'KeyA', charCode: 65, keyCode: 65, shiftKey: true, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'A' }));
+      textarea.dispatchEvent(new KeyboardEvent('keyup', { key: 'A', code: 'KeyA', keyCode: 65, shiftKey: true, bubbles: true, cancelable: true }));
+      await imeWait();
+      checks.terminalIME = {
+        ok: clearedAfterCommit && textarea.value === '' && pasted.join('|') === '你好|你好|吗|，|\x7f|A',
+        sent: pasted.slice(),
+        clearedAfterCommit,
+        remainingValue: textarea.value,
+      };
+      if (!checks.terminalIME.ok) throw Error('terminalIME failed: ' + JSON.stringify(checks.terminalIME));
     } finally {
       window.reqflow.readTerminalClipboard = originalReadClipboard;
       window.reqflow.writeTerminalClipboard = originalWriteClipboard;

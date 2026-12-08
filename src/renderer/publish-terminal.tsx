@@ -7,6 +7,7 @@ import { bridge, type TerminalSession, type TerminalPeer } from './api';
 import { agentLogOnly, agentName } from './assignment';
 import { Check, ExternalLink, Minus, Maximize2, Minimize2, RefreshCw, X } from './icons';
 import { useTerminalClipboard } from './terminal-clipboard';
+import { attachTerminalIME } from './terminal-ime';
 
 // REQ-369：聊天模式下终端配色跟随当前界面主题（经典/奶油/暗色），普通模式保持原有深色终端
 const DEFAULT_TERMINAL_THEME: ITheme = {
@@ -416,20 +417,9 @@ export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDe
     let reportedNeedsInput: boolean | undefined, reportedDone: boolean | undefined;
     const terminal = new Terminal({ disableStdin: logOnly, cursorBlink: !logOnly, scrollback: 5000, fontSize: 13, screenReaderMode: false, fontFamily: 'Consolas, "Microsoft YaHei", monospace', theme: resolveTerminalTheme(chatThemed) });
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!);
-    // WebView2 can report ordinary key codes during composition. Keep them
-    // with the IME so xterm cannot finalize composition or clear the textarea
-    // on Enter before the IME has handled the key.
-    let composing = false;
-    const compositionStart = () => { composing = true; };
-    const compositionEnd = () => { composing = false; };
-    const textarea = terminal.textarea!;
-    const agy = agent === agentName('agy');
-    if (agy) {
-      textarea.addEventListener('compositionstart', compositionStart);
-      textarea.addEventListener('compositionend', compositionEnd);
-    }
+    const ime = logOnly ? null : attachTerminalIME(terminal);
     xterm.current = terminal;
-    const selectionSub = bind(terminal, agy ? event => !composing && !event.isComposing : undefined);
+    const selectionSub = bind(terminal, ime?.acceptKey);
     // Use a single scrollbar for normal scrollback and alternate-screen snapshots.
     const scrollbar = historyScroll.current!, spacer = historySize.current!;
     let syncingTop = -1;
@@ -532,7 +522,7 @@ export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDe
       if (!disposed) timer = setTimeout(() => void poll(), 100);
     };
     terminal.focus(); void poll();
-    return () => { disposed = true; clearTimeout(timer); observer.disconnect(); scrollbar.removeEventListener('scroll', scrollHistory); scrollSub.dispose(); writeSub.dispose(); input.dispose(); selectionSub.dispose(); textarea.removeEventListener('compositionstart', compositionStart); textarea.removeEventListener('compositionend', compositionEnd); terminal.dispose(); xterm.current = null; };
+    return () => { disposed = true; clearTimeout(timer); observer.disconnect(); scrollbar.removeEventListener('scroll', scrollHistory); scrollSub.dispose(); writeSub.dispose(); input.dispose(); selectionSub.dispose(); ime?.dispose(); terminal.dispose(); xterm.current = null; };
   }, [runId]);
   useTerminalRenderer(xterm, gpuEnabled, runId);
   useEffect(() => {
