@@ -70,10 +70,17 @@ func (b *Backend) currentTerminalPeers(id string) []terminalPeer {
 		} else {
 			b.agentMu.Lock()
 			run := b.agentRuns[peer.RunID]
+			if run == nil {
+				b.agentMu.Unlock()
+				continue
+			}
 			run.mu.Lock()
-			done, written := run.done, run.lastWrite
+			done, dismissed, written := run.done, run.dismissed, run.lastWrite
 			run.mu.Unlock()
 			b.agentMu.Unlock()
+			if dismissed {
+				continue
+			}
 			if cli == nil || (cliDone && !done) || (cliDone == done && (written > writtenAt || (written == writtenAt && peer.RunID == id))) {
 				copy := peer
 				cli = &copy

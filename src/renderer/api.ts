@@ -109,18 +109,19 @@ export type PublishSession = { running: boolean; step: string; startedAt: number
 export type TerminalSession = Omit<PublishSession, 'result'> & { project: string; projectId?: string; idle?: boolean; result: { ok: boolean; error?: string } | null };
 export type TerminalPeer = { runId: string; agent?: string };
 export interface ReqFlowBridge {
+  dismissAgent?(runId: string): Promise<{ ok: boolean; error?: string }>;
   startShell?(project: string): Promise<{ ok: boolean; runId?: string; error?: string }>;
   startAgent?(project: string, agent: string, ids: string[]): Promise<{ ok: boolean; runId?: string; agent?: string; items?: string[]; assignments?: Record<string, AgentAssignment>; error?: string }>;
-  readAgent?(runId: string, offset: number): Promise<{ ok: boolean; data?: string; offset?: number; done?: boolean; idleMs?: number; error?: string }>;
+  readAgent?(runId: string, offset: number, maxBytes?: number): Promise<{ ok: boolean; data?: string; offset?: number; done?: boolean; truncated?: boolean; idleMs?: number; error?: string }>;
   /** 终端收起后轮询会话状态（是否仍在运行、距上次输出的毫秒数），不需要传输终端内容。 */
-  agentStatus?(runId: string): Promise<{ ok: boolean; done?: boolean; idleMs?: number; error?: string }>;
+  agentStatus?(runId: string): Promise<{ ok: boolean; done?: boolean; closed?: boolean; idleMs?: number; error?: string }>;
   writeAgent?(runId: string, input: string): Promise<{ ok: boolean; error?: string }>;
   resizeAgent?(runId: string, cols: number, rows: number): Promise<{ ok: boolean; error?: string }>;
   stopAgent?(runId: string): Promise<{ ok: boolean; error?: string }>;
   /** 指派终端最大化：在独立窗口打开同一个交互会话，与发布终端一致。 */
   openAgentTerminal?(runId: string): Promise<{ ok: boolean; error?: string }>;
   closeAgentTerminal?(runId: string): Promise<{ ok: boolean; error?: string }>;
-  agentTerminalStatus?(runId: string): Promise<{ ok: boolean; detached?: boolean; peers?: TerminalPeer[]; error?: string }>;
+  agentTerminalStatus?(runId: string): Promise<{ ok: boolean; detached?: boolean; closed?: boolean; peers?: TerminalPeer[]; error?: string }>;
   getTerminalSetting?(): Promise<{ ok: boolean; settings: { enabled: boolean } | null }>;
   saveTerminalSetting?(enabled: boolean): Promise<{ ok: boolean; error?: string }>;
   /** 实验室「指派」开关（REQ-207）：开启后「提交验证」弹窗才会显示指派浮层。 */

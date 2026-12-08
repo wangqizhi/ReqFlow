@@ -1,6 +1,7 @@
 package backendgo
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -48,19 +49,25 @@ func agentMatchesExecutionClient(agent, client string) bool {
 	return agent == client || (agent == "agy" && client == "antigravity")
 }
 
+const agentOutputLimit = 2 * 1024 * 1024
+const agentOutputSlack = 64 * 1024
+const finishedAgentOutputBudget = 32 * 1024 * 1024
+
 type agentRun struct {
-	mu          sync.Mutex
-	control     sync.Mutex
-	pty         agentPTY
-	project     string
-	items       []string
-	assignments map[string]agentAssignment // Protected by Backend.agentMu, like items.
-	agent       string
-	output      []byte
-	total       int64
-	lastWrite   int64 // 最近一次 PTY 输出的 Unix 毫秒；total 为 0 时无效
-	done        bool
-	closeOnce   sync.Once
+	mu           sync.Mutex
+	control      sync.Mutex
+	pty          agentPTY
+	project      string
+	items        []string
+	assignments  map[string]agentAssignment // Protected by Backend.agentMu, like items.
+	agent        string
+	output       []byte
+	total        int64
+	lastWrite    int64 // 最近一次 PTY 输出的 Unix 毫秒；total 为 0 时无效
+	done         bool
+	dismissed    bool
+	windowAnchor bool
+	closeOnce    sync.Once
 }
 
 type agentAssignment struct {
@@ -79,18 +86,40 @@ func (r *agentRun) idleMilliseconds(now int64) int64 {
 	}
 	return idle
 }
+
+// Keep a small amount of slack to amortize compaction. Readers see at most
+// agentOutputLimit bytes, with offsets measured against all output produced.
+func (r *agentRun) appendOutput(data []byte) {
+	r.total += int64(len(data))
+	if r.dismissed {
+		return
+	}
+	if len(data) >= agentOutputLimit {
+		r.output = append(r.output[:0], data[len(data)-agentOutputLimit:]...)
+		return
+	}
+	if len(r.output)+len(data) > agentOutputLimit+agentOutputSlack {
+		keep := agentOutputLimit - len(data)
+		copy(r.output, r.output[len(r.output)-keep:])
+		r.output = r.output[:keep]
+	}
+	if needed := len(r.output) + len(data); cap(r.output) < needed {
+		capacity := min(max(needed, 2*cap(r.output)), agentOutputLimit+agentOutputSlack)
+		output := make([]byte, len(r.output), capacity)
+		copy(output, r.output)
+		r.output = output
+	}
+	r.output = append(r.output, data...)
+}
+
 func (r *agentRun) collect() {
 	buffer := make([]byte, 8192)
 	for {
 		n, err := r.pty.Read(buffer)
 		if n > 0 {
 			r.mu.Lock()
-			r.output = append(r.output, buffer[:n]...)
-			r.total += int64(n)
+			r.appendOutput(buffer[:n])
 			r.lastWrite = time.Now().UnixMilli()
-			if len(r.output) > 2*1024*1024 {
-				r.output = append([]byte(nil), r.output[len(r.output)-2*1024*1024:]...)
-			}
 			r.mu.Unlock()
 		}
 		if err != nil {
@@ -193,7 +222,7 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 		prompt := renderCorePrompt(coreString(coreMap(workspace["state"])["corePromptTemplate"]), p, items, labels)
 		for id, r := range b.agentRuns {
 			r.mu.Lock()
-			done := r.done
+			done := r.done || r.dismissed
 			r.mu.Unlock()
 			if r.project == project && !done && r.agent != "shell" {
 				if dshAssignmentsFinished(p, r.items) {
@@ -255,27 +284,38 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 		return agentStarted(id, r), nil
 	}
 	b.agentMu.Lock()
-	r := b.agentRuns[desktopText(args, 0)]
+	id := desktopText(args, 0)
+	r := b.agentRuns[id]
 	b.agentMu.Unlock()
 	if r == nil {
+		if channel == "agent:status" || channel == "agent:terminal:status" || channel == "agent:dismiss" {
+			return desktopOK(map[string]any{"closed": true, "done": true}), nil
+		}
 		return nil, errors.New("终端会话不存在")
 	}
 	if channel == "agent:read" {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		offset := desktopInt(desktopArg(args, 1))
-		base := r.total - int64(len(r.output))
+		output := r.output[max(0, len(r.output)-agentOutputLimit):]
+		base := r.total - int64(len(output))
 		truncated := offset < base
 		if offset < base || offset > r.total {
 			offset = base
 		}
-		return desktopOK(map[string]any{"data": base64.StdEncoding.EncodeToString(r.output[offset-base:]), "offset": r.total, "done": r.done, "truncated": truncated, "idleMs": r.idleMilliseconds(time.Now().UnixMilli())}), nil
+		end := r.total
+		if size := desktopInt(desktopArg(args, 2)); size > 0 {
+			end = offset + min(end-offset, size, agentOutputSlack)
+		}
+		return desktopOK(map[string]any{"data": base64.StdEncoding.EncodeToString(output[offset-base : end-base]), "offset": end, "done": r.done && end == r.total, "truncated": truncated, "idleMs": r.idleMilliseconds(time.Now().UnixMilli())}), nil
 	}
 	// 指派的交互终端与发布终端共用窗口机制：最大化后在独立窗口继续同一个会话。
 	if channel == "agent:terminal:status" {
-		id := desktopText(args, 0)
+		r.mu.Lock()
+		closed := r.dismissed
+		r.mu.Unlock()
 		_, detached, err := b.terminalWindowID(id)
-		return desktopOK(map[string]any{"detached": detached, "peers": b.currentTerminalPeers(id)}), err
+		return desktopOK(map[string]any{"detached": detached, "closed": closed, "peers": b.currentTerminalPeers(id)}), err
 	}
 	if channel == "agent:terminal:open" || channel == "agent:terminal:close" {
 		id := desktopText(args, 0)
@@ -292,13 +332,41 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 			name = coreString(p["name"])
 		}
 		query := "&agent=" + url.QueryEscape(r.agent) + "&project=" + url.QueryEscape(name)
+		if windowID == id {
+			r.mu.Lock()
+			if r.dismissed {
+				r.mu.Unlock()
+				return nil, errors.New("终端会话已关闭")
+			}
+			r.windowAnchor = true
+			r.mu.Unlock()
+		}
 		_, err = desktopNative(b, "terminal.open", windowID, name+" · "+agentTerminalLabel(r.agent), query)
+		if err != nil && windowID == id {
+			b.AgentTerminalWindowClosed(id)
+		}
 		return desktopOK(nil), err
 	}
 	if channel == "agent:status" {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return desktopOK(map[string]any{"done": r.done, "idleMs": r.idleMilliseconds(time.Now().UnixMilli())}), nil
+		return desktopOK(map[string]any{"done": r.done, "closed": r.dismissed, "idleMs": r.idleMilliseconds(time.Now().UnixMilli())}), nil
+	}
+	if channel == "agent:dismiss" {
+		b.agentMu.Lock()
+		r.mu.Lock()
+		r.dismissed = true
+		r.output = nil
+		if r.done && !r.windowAnchor {
+			delete(b.agentRuns, id)
+		}
+		done := r.done
+		r.mu.Unlock()
+		b.agentMu.Unlock()
+		if !done {
+			go r.close()
+		}
+		return desktopOK(nil), nil
 	}
 	if channel == "agent:stop" {
 		go r.close()
@@ -307,7 +375,7 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 	r.control.Lock()
 	defer r.control.Unlock()
 	r.mu.Lock()
-	done := r.done
+	done := r.done || r.dismissed
 	r.mu.Unlock()
 	if done {
 		return nil, errors.New(agentTerminalLabel(r.agent) + " 会话已结束")
@@ -349,11 +417,71 @@ func (b *Backend) waitAgent(r *agentRun, drained <-chan struct{}) {
 	} else if count > 0 {
 		message += fmt.Sprintf("[已释放 %d 条任务，可在排期表重新指派]\r\n", count)
 	}
+	b.agentMu.Lock()
+	defer b.agentMu.Unlock()
 	r.mu.Lock()
-	r.output = append(r.output, []byte(message)...)
-	r.total += int64(len(message))
+	r.appendOutput([]byte(message))
 	r.done = true
+	r.lastWrite = time.Now().UnixMilli()
+	remove := r.dismissed && !r.windowAnchor
 	r.mu.Unlock()
+	if remove {
+		for id, run := range b.agentRuns {
+			if run == r {
+				delete(b.agentRuns, id)
+				break
+			}
+		}
+	}
+	b.trimFinishedAgentOutput()
+}
+
+// An agent-hosted window may still display the publish tab after its CLI
+// closes. Keep the session's routing information until the window closes.
+func (b *Backend) AgentTerminalWindowClosed(id string) {
+	b.agentMu.Lock()
+	defer b.agentMu.Unlock()
+	if r := b.agentRuns[id]; r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.windowAnchor = false
+		if r.dismissed && r.done {
+			delete(b.agentRuns, id)
+		}
+	}
+}
+
+// Caller holds agentMu. Keep metadata for older tabs while releasing their
+// output buffers once completed sessions exceed the shared replay budget.
+func (b *Backend) trimFinishedAgentOutput() {
+	type savedOutput struct {
+		run       *agentRun
+		size      int
+		writtenAt int64
+	}
+	var finished []savedOutput
+	total := 0
+	for _, r := range b.agentRuns {
+		r.mu.Lock()
+		if r.done && len(r.output) != 0 {
+			total += cap(r.output)
+			finished = append(finished, savedOutput{r, cap(r.output), r.lastWrite})
+		}
+		r.mu.Unlock()
+	}
+	if total <= finishedAgentOutputBudget {
+		return
+	}
+	slices.SortFunc(finished, func(a, b savedOutput) int { return cmp.Compare(a.writtenAt, b.writtenAt) })
+	for _, saved := range finished {
+		saved.run.mu.Lock()
+		saved.run.output = nil
+		saved.run.mu.Unlock()
+		total -= saved.size
+		if total <= finishedAgentOutputBudget {
+			break
+		}
+	}
 }
 
 // BeginShutdown fences both terminal cleanup and late renderer release requests

@@ -625,7 +625,8 @@
           output = Array.from({ length: 400 }, (_, index) => `Terminal line ${index}\r\n`).join('');
           await waitFor(() => scroll.scrollHeight > scroll.clientHeight && scroll.tabIndex === 0);
           const dockedHeight = termHost.clientHeight;
-          const stoppedViaIcon = !!termHost.querySelector('button[aria-label="停止终端进程"] svg');
+          const defaultProtected = !termHost.querySelector('button[aria-label="关闭 PowerShell 终端"]');
+          const dockedOnly = !document.querySelector('.chat-pane-tabs') && document.querySelectorAll('.chat-terminal-host').length === 1;
           await setVal('切换终端时保留的草稿');
           await click(termHost.querySelector('button[aria-label="最大化到聊天区"]'));
           const fillMiddle = termHost.clientHeight > dockedHeight && termHost.getBoundingClientRect().right <= paneRect.right + 1 && !!document.querySelector('.chat-flow-panel');
@@ -638,9 +639,17 @@
           await waitFor(() => webglAttempts > previousAttempts && xterm.querySelector('.xterm-rows')?.textContent.includes('Renderer fallback stays live'));
           await click(termHost.querySelector('button[aria-label="恢复底部终端"]'));
           const terminalPreserved = !termHost.classList.contains('expanded') && termHost.querySelector('.xterm') === xterm && textarea.value === '切换终端时保留的草稿';
-          checks.chatTerminalLayout = { ok: stoppedViaIcon && fillMiddle && chatPreserved && terminalPreserved };
+          checks.chatTerminalLayout = { ok: dockedOnly && fillMiddle && chatPreserved && terminalPreserved && !document.querySelector('.chat-pane-tabs') };
           checks.chatTerminalRenderer = { ok: true, gpuActive, fallback: true };
           checks.chatTerminalScrollbar = { ok: emptyHasNoScrollbar && Math.abs(scroll.scrollTop - (scroll.scrollHeight - scroll.clientHeight)) < 2 };
+          const defaultId = termHost.querySelector('[data-run-id]').dataset.runId;
+          await click(termHost.querySelector('[aria-label="新建 PowerShell 终端"]'));
+          await waitFor(() => termHost.querySelector('[aria-label="关闭 PowerShell 终端"]'));
+          const extraId = termHost.querySelector('[data-run-id]').dataset.runId;
+          await click(termHost.querySelector('[aria-label="关闭 PowerShell 终端"]'));
+          await waitFor(() => termHost.querySelector('[data-run-id]')?.dataset.runId === defaultId);
+          const extraStatus = await window.reqflow.agentStatus(extraId);
+          checks.chatTerminalTabs = { ok: defaultProtected && defaultId !== extraId && extraStatus.closed === true };
           await click(termHost.querySelector('[aria-label="收起 PowerShell 终端"]'));
         } finally {
           window.reqflow.readAgent = readAgent;

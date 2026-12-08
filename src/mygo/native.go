@@ -27,14 +27,15 @@ window.addEventListener('wheel', event => {
 `
 
 type nativeHost struct {
-	confirmClose  func(stopPublish bool)
-	window        atomic.Pointer[mygo.Window]
-	notifications desktopNotifications
-	terminals     map[string]*mygo.Window // Access only on the MyGO main thread.
-	browsers      map[string]*mygo.Window
-	browserReady  map[string]chan struct{}
-	terminalReady map[string]chan struct{}
-	aiWorkspaces  map[string]*mygo.Window
+	confirmClose   func(stopPublish bool)
+	terminalClosed func(string)
+	window         atomic.Pointer[mygo.Window]
+	notifications  desktopNotifications
+	terminals      map[string]*mygo.Window // Access only on the MyGO main thread.
+	browsers       map[string]*mygo.Window
+	browserReady   map[string]chan struct{}
+	terminalReady  map[string]chan struct{}
+	aiWorkspaces   map[string]*mygo.Window
 }
 
 type dialogOptions struct {
@@ -212,7 +213,13 @@ func (n *nativeHost) call(method string, args []any) (any, error) {
 							close(ready)
 						}
 					})
-					target.OnClosed(func() { delete(n.terminals, id); delete(n.terminalReady, id) })
+					target.OnClosed(func() {
+						delete(n.terminals, id)
+						delete(n.terminalReady, id)
+						if n.terminalClosed != nil {
+							n.terminalClosed(id)
+						}
+					})
 					target.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
 						if !localNavigation(e.URL) {
 							e.PreventDefault()

@@ -1,6 +1,7 @@
 package backendgo
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"io"
@@ -155,5 +156,74 @@ func TestAgentExitReleasesAssignedClaims(t *testing.T) {
 				t.Fatal("released run completed")
 			}
 		})
+	}
+}
+
+func TestAgentReadBoundedReplay(t *testing.T) {
+	b := NewBackend(t.TempDir(), t.TempDir(), "test")
+	run := &agentRun{}
+	b.agentRuns = map[string]*agentRun{"terminal": run}
+	var original []byte
+	for i := 0; i < 1024; i++ {
+		chunk := bytes.Repeat([]byte{byte(i % 253)}, 8192)
+		original = append(original, chunk...)
+		run.appendOutput(chunk)
+	}
+	run.done = true
+	if cap(run.output) > agentOutputLimit+agentOutputSlack {
+		t.Fatalf("output backing buffer grew to %d bytes", cap(run.output))
+	}
+	var replay []byte
+	var offset int64
+	for {
+		result := desktopTestCall(t, b, "agent:read", "terminal", offset, 65536)
+		chunk, err := base64.StdEncoding.DecodeString(coreString(result["data"]))
+		if err != nil || len(chunk) == 0 || len(chunk) > 65536 {
+			t.Fatalf("invalid terminal read: %d bytes, %v", len(chunk), err)
+		}
+		if (result["truncated"] == true) != (offset == 0) {
+			t.Fatal("expected truncation only on the first read")
+		}
+		replay = append(replay, chunk...)
+		offset = desktopInt(result["offset"])
+		if result["done"] == true {
+			break
+		}
+	}
+	if offset != int64(len(original)) || !bytes.Equal(replay, original[len(original)-agentOutputLimit:]) {
+		t.Fatal("bounded output was dropped, duplicated or reordered")
+	}
+}
+
+func TestDismissAgentKeepsDetachedPublishTab(t *testing.T) {
+	b := NewBackend(t.TempDir(), t.TempDir(), "test")
+	pty := &exitingAgentPTY{exit: make(chan struct{})}
+	run := &agentRun{project: "project", agent: "codex", pty: pty, windowAnchor: true}
+	run.appendOutput([]byte("pending output"))
+	b.agentRuns = map[string]*agentRun{"terminal": run}
+	b.desktopTerminalSessions = map[string]publishTerminalSession{
+		"publish": {ProjectID: "project", StartedAt: 1},
+	}
+	b.Native = func(method string, args []any) (any, error) {
+		return method == "terminal.status" && args[0] == "terminal", nil
+	}
+	drained := make(chan struct{})
+	close(drained)
+	finished := make(chan struct{})
+	go func() { defer close(finished); b.waitAgent(run, drained) }()
+	desktopTestCall(t, b, "agent:dismiss", "terminal")
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dismissal did not stop the CLI")
+	}
+	status := desktopTestCall(t, b, "agent:terminal:status", "terminal")
+	peers := status["peers"].([]terminalPeer)
+	if status["closed"] != true || status["detached"] != true || len(peers) != 1 || peers[0].RunID != "publish" || run.output != nil {
+		t.Fatalf("dismissal did not discard the CLI while retaining the publish tab: %#v", status)
+	}
+	b.AgentTerminalWindowClosed("terminal")
+	if b.agentRuns["terminal"] != nil {
+		t.Fatal("dismissed session retained after its window closed")
 	}
 }

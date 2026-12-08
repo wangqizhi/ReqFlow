@@ -10,6 +10,8 @@ ReqFlow 2.0 是面向个人开发者的 Windows 桌面工作台，使用 Go/MyGO
 
 主窗口右上角提供最小化、最大化／还原和关闭按钮。
 
+本地项目的终端默认提供一个 PowerShell 标签。点击终端栏的「+」可在项目目录新建 PowerShell 标签。关闭额外的 PowerShell 或指派终端会停止该标签中的进程。发布和默认 PowerShell 标签可收起。聊天模式可在底部停靠或在聊天区展开同一终端。
+
 ## 下载与安装
 
 前往 [GitHub Releases](https://github.com/wangqizhi/ReqFlow/releases) 下载已发布的 Windows x64 安装包：

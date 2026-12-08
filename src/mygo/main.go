@@ -165,7 +165,7 @@ func run() (int, error) {
 	}
 	mygo.SetFrontend(assets)
 	mygo.Bind(&ReqFlow{backend: backend})
-	native := &nativeHost{}
+	native := &nativeHost{terminalClosed: backend.AgentTerminalWindowClosed}
 	backend.Native = native.call
 	backend.StartAI()
 	defer backend.StopAI()

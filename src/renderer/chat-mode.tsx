@@ -450,6 +450,7 @@ function ChatModeSession({
   terminalSlot, terminalView, onSelectTerminalView, terminalPanelOpen, notify
 }: ChatModeProps) {
   const terminalExpanded = terminalView === 'terminal';
+  const terminalInChatTabs = terminalPanelOpen && terminalView !== 'docked';
   const { draft, sources, setSources, ready, warning, edit, persist, flush } = useAIChatSession(project.id);
   const { input, images, messages, drafts, outgoing } = draft;
 
@@ -1628,7 +1629,7 @@ function ChatModeSession({
       style={{ gridTemplateColumns: flowCollapsed ? 'minmax(0, 1fr) 6px' : `minmax(0, 1fr) 6px ${flowWidth}px` }}
     >
       <section className="chat-pane" aria-label="AI 需求聊天区">
-        {terminalPanelOpen && <div className="chat-pane-tabs" role="tablist" aria-label="聊天区视图">
+        {terminalInChatTabs && <div className="chat-pane-tabs" role="tablist" aria-label="聊天区视图">
           {([['chat', '聊天'], ['terminal', '终端']] as const).map(([view, label]) => {
             const selected = terminalExpanded === (view === 'terminal');
             return <button key={view} type="button" className="terminal-tab" role="tab" id={`chat-view-tab-${view}`}
@@ -1642,8 +1643,8 @@ function ChatModeSession({
               }}>{label}</button>;
           })}
         </div>}
-        <div className="chat-pane-content" id="chat-view-panel-chat" role={terminalPanelOpen ? 'tabpanel' : undefined}
-          aria-labelledby={terminalPanelOpen ? 'chat-view-tab-chat' : undefined} hidden={terminalExpanded}>
+        <div className="chat-pane-content" id="chat-view-panel-chat" role={terminalInChatTabs ? 'tabpanel' : undefined}
+          aria-labelledby={terminalInChatTabs ? 'chat-view-tab-chat' : undefined} hidden={terminalExpanded}>
         {showHistory ? (
           <ChatHistoryDrawer projectId={project.id} onClose={() => setShowHistory(false)} />
         ) : (
@@ -2592,7 +2593,7 @@ function ChatModeSession({
         )}
         </div>
         {terminalSlot && <div className={`chat-terminal-host${terminalExpanded ? ' expanded' : ''}`} id="chat-view-panel-terminal"
-          role={terminalExpanded ? 'tabpanel' : undefined} aria-labelledby={terminalExpanded ? 'chat-view-tab-terminal' : undefined}
+          role={terminalInChatTabs ? 'tabpanel' : undefined} aria-labelledby={terminalInChatTabs ? 'chat-view-tab-terminal' : undefined}
           hidden={terminalView === 'chat'}>{terminalSlot}</div>}
       </section>
 

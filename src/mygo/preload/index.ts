@@ -69,6 +69,7 @@ const channels = {
   startShell: 'agent:shell:start',
   startAgent: 'agent:start',
   readAgent: 'agent:read',
+  dismissAgent: 'agent:dismiss',
   agentStatus: 'agent:status',
   writeAgent: 'agent:write',
   resizeAgent: 'agent:resize',

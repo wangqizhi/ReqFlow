@@ -251,12 +251,14 @@ export default function App() {
   const [terminalTabs, setTerminalTabs] = useState<Record<string, string>>({});
   const [chatTerminalViews, setChatTerminalViews] = useState<Record<string, ChatTerminalView>>({});
   const [shellSessions, setShellSessions] = useState<Record<string, { runId: string; open: boolean; done: boolean }>>({});
+  const shellLaunching = useRef(new Set<string>());
+  const [launchingShells, setLaunchingShells] = useState<Record<string, boolean>>({});
   const [detachedTerminals, setDetachedTerminals] = useState<Record<string, boolean>>({});
   const publishingIds = useRef(new Set<string>());
   const p = data?.projects.find((x) => x.id === pid && !x.hidden) || data?.projects.find(x => !x.hidden) || data?.projects[0];
   // REQ-295：AI 交互开始时展开底部终端并切到「AI 交互」页签
   const aiConsoleState = useAIConsole();
-  useEffect(() => { if (aiConsoleState.focus) setTerminalTabs(t => ({ ...t, [p?.id || '']: 'ai' })); }, [aiConsoleState.focus]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (aiConsoleState.focus) selectTerminalTab(p?.id || '', 'ai'); }, [aiConsoleState.focus]); // eslint-disable-line react-hooks/exhaustive-deps
   // Project snapshots are immutable: reuse derived indexes across Flow switches.
   const scheduledIds = useMemo(() => new Set((p?.items || []).filter(i => scheduledBatch(p!, i)).map(i => i.id)), [p]);
   const pendingCommitIds = useMemo(() => new Map((data?.projects || []).map(project => [project.id, new Set(pendingCommitItems(project).map(i => i.id))])), [data]);
@@ -808,7 +810,7 @@ export default function App() {
     const previousAgent = agentSessions[project.id], previousPublish = publishStates[project.id];
     const wasOpen = !!shellSessions[project.id]?.open || (!!previousAgent?.open && !agentDetached[previousAgent.runId]) ||
       (!!previousPublish?.terminalOpen && !detachedTerminals[previousPublish.terminalRunId || '']) || (project.id === p?.id && aiConsoleState.open);
-    if (terminalRunId && wasOpen) setTerminalTabs(tabs => ({ ...tabs, [project.id]: 'publish' }));
+    if (wasOpen) selectTerminalTab(project.id, 'publish');
     update({ running: true, idle: false, step: '', result: null, resultDismissed: false, startedAt: Date.now(), endedAt: undefined, terminalRunId, terminalOpen: wasOpen, terminalProject: project.name, canStop: false, stopping: false });
     let finalResult: { ok: boolean; output: string; error?: string } | undefined;
     try {
@@ -876,7 +878,7 @@ export default function App() {
         }));
         return { ...sessions, [projectId]: { runId: result.runId!, open: true, assignments, agent: actual, startedAt: previous?.runId === result.runId ? previous.startedAt : Date.now() } };
       });
-      setTerminalTabs(tabs => ({ ...tabs, [projectId]: 'agent' }));
+      selectTerminalTab(projectId, 'agent');
       setCompleteConfirm(null);
       setAssignModal(null);
       setTab('executing');
@@ -1073,7 +1075,13 @@ export default function App() {
     const poll = async () => {
       try {
         const result = await bridge.agentTerminalStatus!(agentTerminalRunId);
-        if (!cancelled && result.ok) setAgentDetached(previous => previous[agentTerminalRunId] === !!result.detached ? previous : { ...previous, [agentTerminalRunId]: !!result.detached });
+        if (cancelled || !result.ok) return;
+        if (result.closed && p) {
+          removeAgentTab(p.id, agentTerminalRunId);
+          void load({ quiet: true });
+          return;
+        }
+        setAgentDetached(previous => previous[agentTerminalRunId] === !!result.detached ? previous : { ...previous, [agentTerminalRunId]: !!result.detached });
       } catch { /* 状态轮询失败时保持现状，下一轮重试 */ }
       if (!cancelled) timer = setTimeout(() => void poll(), 1500);
     };
@@ -1439,55 +1447,122 @@ export default function App() {
             </div>);
   }
 
-  const shellSession = shellSessions[p?.id || ''];
-  // REQ-258：发布 tab 只在本轮发布已启动（点过发布按钮或需要发布信息）时出现，空闲的发布终端不再占用入口
+  const projectId = p?.id || '';
+  const shellSession = shellSessions[projectId];
+  const extraSessions = previousAgents[projectId] || [];
+  const terminalPreference = terminalTabs[projectId];
+  const selectedExtra = extraSessions.find(session => session.runId === terminalPreference);
   const publishTabVisible = terminalEnabled && !!terminalRunId && !terminalDetached && terminalSession != null && !terminalSession.idle;
-  // 活动页签优先取上次选择，但只落在实际打开的会话上；所选页签已关闭时回退到仍打开的终端，避免全部隐藏
-  const shellTabOpen = !!shellSession?.open, agentTabOpen = !!agentSession?.open && !agentTerminalDetached, publishTabOpen = publishTabVisible && !!terminalSession?.terminalOpen;
-  const terminalPreference = terminalTabs[p?.id || ''];
-  const aiTabOpen = mode !== 'EXECUTING' && aiConsoleState.open, aiTabVisible = mode !== 'EXECUTING' && (aiConsoleState.open || aiConsoleState.entries.length > 0);
-  const activeTerminalTab = previousAgents[p?.id || '']?.some(s => s.runId === terminalPreference) ? terminalPreference : terminalPreference === 'ai' && aiTabOpen ? 'ai' : terminalPreference === 'shell' && shellTabOpen ? 'shell' : terminalPreference === 'agent' && agentTabOpen ? 'agent' : terminalPreference === 'publish' && publishTabOpen ? 'publish' : shellTabOpen ? 'shell' : agentTabOpen ? 'agent' : publishTabOpen || !aiTabOpen ? 'publish' : 'ai';
-  const projectTerminals = mode !== 'EXECUTING' && !!p && !!(shellSession || (agentSession && !agentTerminalDetached) || publishTabVisible);
-  // REQ-243：展开 PowerShell；会话已退出时在项目目录重新启动一个
-  async function openShell() {
-    if (!p || !shellSession) return;
-    const projectId = p.id;
-    if (shellSession.done && bridge.startShell) {
-      const r = await bridge.startShell(projectId);
-      if (!r.ok || !r.runId) { notify(r.error || '启动 PowerShell 失败', 'err'); return; }
-      setShellSessions(s => ({ ...s, [projectId]: { runId: r.runId!, open: true, done: false } }));
-    } else setShellSessions(s => ({ ...s, [projectId]: { ...s[projectId], open: true } }));
-    setTerminalTabs(t => ({ ...t, [projectId]: 'shell' }));
+  const shellTabOpen = !!shellSession?.open;
+  const agentTabOpen = !!agentSession?.open && !agentTerminalDetached;
+  const publishTabOpen = publishTabVisible && !!terminalSession?.terminalOpen;
+  const aiTabOpen = mode !== 'EXECUTING' && aiConsoleState.open;
+  const aiTabVisible = mode !== 'EXECUTING' && (aiConsoleState.open || aiConsoleState.entries.length > 0);
+  const openTabs = [
+    shellTabOpen ? 'shell' : undefined,
+    agentTabOpen ? 'agent' : undefined,
+    publishTabOpen ? 'publish' : undefined,
+    aiTabOpen ? 'ai' : undefined,
+    selectedExtra?.runId
+  ].filter(Boolean);
+  const activeTerminalTab = openTabs.includes(terminalPreference) ? terminalPreference : openTabs[0];
+  const projectTerminals = mode !== 'EXECUTING' && !!p && !!(shellSession || extraSessions.length || (agentSession && !agentTerminalDetached) || publishTabVisible);
+
+  function selectTerminalTab(projectId: string, tab: string) {
+    setTerminalTabs(tabs => ({ ...tabs, [projectId]: tab }));
+    setChatTerminalViews(views => views[projectId] === 'chat' ? { ...views, [projectId]: 'terminal' } : views);
   }
-  // REQ-258：PowerShell 与发布终端合并为一个「终端」按钮，点击默认打开 PowerShell；
-  // 没有 PowerShell 会话（远程项目等）时依次退回发布终端、指派终端
-  async function openTerminal() {
+  function removeAgentTab(projectId: string, runId: string) {
+    setAgentSessions(sessions => {
+      if (sessions[projectId]?.runId !== runId) return sessions;
+      const next = { ...sessions };
+      delete next[projectId];
+      return next;
+    });
+    setPreviousAgents(history => ({ ...history, [projectId]: (history[projectId] || []).filter(session => session.runId !== runId) }));
+    setAgentDetached(previous => {
+      const next = { ...previous };
+      delete next[runId];
+      return next;
+    });
+  }
+  async function closeAgentTab(projectId: string, runId: string) {
+    const result = await bridge.dismissAgent?.(runId);
+    if (!result?.ok) throw Error(result?.error || '无法关闭终端');
+    removeAgentTab(projectId, runId);
+    void load({ quiet: true });
+  }
+  async function startShellTab(extra: boolean) {
+    if (!p || !bridge.startShell || shellLaunching.current.has(p.id)) return;
+    const id = p.id;
+    shellLaunching.current.add(id);
+    setLaunchingShells(launching => ({ ...launching, [id]: true }));
+    try {
+      const result = await bridge.startShell(id);
+      if (!result.ok || !result.runId) throw Error(result.error || '启动 PowerShell 失败');
+      const runId = result.runId;
+      if (extra) {
+        const session = { runId, agent: 'PowerShell', assignments: {}, startedAt: Date.now(), open: true };
+        setPreviousAgents(history => ({ ...history, [id]: [...(history[id] || []), session] }));
+      } else {
+        setShellSessions(sessions => ({ ...sessions, [id]: { runId, open: true, done: false } }));
+        if (shellSession?.done) void bridge.dismissAgent?.(shellSession.runId).catch(() => {});
+      }
+      selectTerminalTab(id, extra ? runId : 'shell');
+    } catch (error) { notify((error as Error).message, 'err'); }
+    finally {
+      shellLaunching.current.delete(id);
+      setLaunchingShells(launching => ({ ...launching, [id]: false }));
+    }
+  }
+  // 默认 PowerShell 退出后可在项目目录重新启动。
+  function openShell() {
+    if (!p || !shellSession) return;
+    if (shellSession.done) return startShellTab(false);
+    setShellSessions(s => ({ ...s, [p.id]: { ...s[p.id], open: true } }));
+    selectTerminalTab(p.id, 'shell');
+  }
+  function openAgentTab() {
     if (!p) return;
-    if (publishTabVisible && publishing) { setTerminalTabs(t => ({ ...t, [p.id]: 'publish' })); setTerminalOpen(p.id, true); return; }
-    if (shellSession) return openShell();
-    if (publishTabVisible) { setTerminalTabs(t => ({ ...t, [p.id]: 'publish' })); setTerminalOpen(p.id, true); return; }
-    setTerminalTabs(t => ({ ...t, [p.id]: 'agent' }));
+    selectTerminalTab(p.id, 'agent');
     setAgentSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], open: true } } : s);
+  }
+  function openPublishTab() {
+    if (!p) return;
+    selectTerminalTab(p.id, 'publish');
+    setTerminalOpen(p.id, true);
+  }
+  function openTerminal() {
+    if (publishTabVisible && publishing) return openPublishTab();
+    if (shellSession) return openShell();
+    if (publishTabVisible) return openPublishTab();
+    if (agentSession && !agentTerminalDetached) return openAgentTab();
+    if (p && extraSessions[0]) selectTerminalTab(p.id, extraSessions[0].runId);
   }
   function minimizeTerminals() {
     aiConsole.setOpen(false);
     if (!p) return;
     setChatTerminalViews(views => ({ ...views, [p.id]: 'docked' }));
+    setTerminalTabs(tabs => ({ ...tabs, [p.id]: '' }));
     setShellSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], open: false } } : s);
     setAgentSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], open: false } } : s);
     setTerminalOpen(p.id, false);
   }
-  const terminalPanelOpen = !!shellSession?.open || (!!agentSession?.open && !agentTerminalDetached) || (terminalEnabled && !terminalDetached && !!terminalSession?.terminalRunId && !!terminalSession.terminalOpen) || aiTabOpen;
-  const openAIConsole = () => { aiConsole.setOpen(true); setTerminalTabs(t => ({ ...t, [p?.id || '']: 'ai' })); };
-  const terminalTabBar = p || aiTabVisible ? (<div className="terminal-tabs" role="tablist" aria-label="终端会话">
-          {p && <>
-          {shellSession && <button className="terminal-tab" role="tab" aria-selected={activeTerminalTab === 'shell' && shellSession.open} onClick={() => void openShell()}>PowerShell{shellSession.done ? ' · 已退出' : ''}</button>}
-          {(previousAgents[p.id] || []).map((session, index) => <button key={session.runId} className="terminal-tab" role="tab" aria-selected={activeTerminalTab === session.runId} onClick={() => { setTerminalTabs(t => ({ ...t, [p.id]: session.runId })); setAgentSessions(s => ({ ...s, [p.id]: { ...s[p.id], open: true } })); }}>{agentName(session.agent)} · {index + 1}</button>)}
-          {agentSession && !agentTerminalDetached && <button className="terminal-tab" role="tab" aria-selected={activeTerminalTab === 'agent' && agentSession.open} onClick={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'agent' })); setAgentSessions(s => ({ ...s, [p.id]: { ...s[p.id], open: true } })); }}>{agentName(agentSession.agent)}{agentSession.needsInput && !agentSession.done ? ' · 等待输入' : ''}</button>}
-          {publishTabVisible && <button className="terminal-tab" role="tab" aria-selected={activeTerminalTab === 'publish' && !!terminalSession?.terminalOpen} onClick={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'publish' })); setTerminalOpen(p.id, true); }}>发布{publishing ? ' · 执行中' : ''}</button>}
-          </>}
-          {aiTabVisible && <button className="terminal-tab" role="tab" aria-selected={activeTerminalTab === 'ai' && aiTabOpen} onClick={openAIConsole}>AI 交互{aiConsoleState.pending ? ' · 等待响应' : ''}</button>}
-        </div>) : null;
+  const terminalPanelOpen = !!activeTerminalTab;
+  const openAIConsole = () => { aiConsole.setOpen(true); selectTerminalTab(projectId, 'ai'); };
+  const canAddShell = !!p?.dir && !isSSH(p.dir) && !!bridge.startShell;
+  const terminalTabBar = p || aiTabVisible ? (
+    <div className="terminal-tabs">
+      <div className="terminal-tab-list" role="tablist" aria-label="终端会话">
+        {shellSession && <button className="terminal-tab" role="tab" aria-selected={activeTerminalTab === 'shell'} onClick={() => void openShell()}>PowerShell{shellSession.done ? ' · 已退出' : ''}</button>}
+        {extraSessions.map((session, index) => <button key={session.runId} className="terminal-tab" role="tab" aria-selected={activeTerminalTab === session.runId} onClick={() => selectTerminalTab(projectId, session.runId)}>{agentName(session.agent)} · {index + 1}</button>)}
+        {agentSession && !agentTerminalDetached && <button className="terminal-tab" role="tab" aria-selected={activeTerminalTab === 'agent'} onClick={openAgentTab}>{agentName(agentSession.agent)}{agentSession.needsInput && !agentSession.done ? ' · 等待输入' : ''}</button>}
+        {publishTabVisible && <button className="terminal-tab" role="tab" aria-selected={activeTerminalTab === 'publish'} onClick={openPublishTab}>发布{publishing ? ' · 执行中' : ''}</button>}
+        {aiTabVisible && <button className="terminal-tab" role="tab" aria-selected={activeTerminalTab === 'ai'} onClick={openAIConsole}>AI 交互{aiConsoleState.pending ? ' · 等待响应' : ''}</button>}
+      </div>
+      {canAddShell && <button className="icon-btn terminal-add" aria-label="新建 PowerShell 终端" title="新建 PowerShell 终端" disabled={launchingShells[projectId]} onClick={() => void startShellTab(true)}><Plus size={16} /></button>}
+    </div>
+  ) : null;
 
   const openProjectGuide = (initialTab = 'guide') => {
     if (!p) return;
@@ -1572,26 +1647,31 @@ export default function App() {
   const terminalGPUEnabled = (tab: string) => chatTerminalThemed && chatTerminalView !== 'chat' && activeTerminalTab === tab;
   const terminalDock = hasTerminalDock ? <>
       {projectTerminals && p && <>
-        {shellSession?.open && <div className="terminal-tab-panel" role="tabpanel" aria-label="PowerShell" style={{ display: activeTerminalTab === 'shell' ? undefined : 'none' }}><AgentTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={terminalGPUEnabled('shell')} tabs={terminalTabBar} key={shellSession.runId} runId={shellSession.runId} project={p.name} agent="PowerShell" onClose={minimizeTerminals} onState={v => setShellSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], done: v.done } } : s)} /></div>}
-        {(previousAgents[p.id] || []).map(session => <div key={session.runId} className="terminal-tab-panel" role="tabpanel" aria-label={agentName(session.agent) + ' 历史会话'} style={{ display: agentSession?.open && activeTerminalTab === session.runId ? undefined : 'none' }}><AgentTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={!!agentSession?.open && terminalGPUEnabled(session.runId)} tabs={terminalTabBar} runId={session.runId} project={p.name} agent={agentName(session.agent)} onClose={minimizeTerminals} /></div>)}
-        {agentSession?.open && !agentTerminalDetached && <div className="terminal-tab-panel" role="tabpanel" aria-label={agentName(agentSession.agent)} style={{ display: agentSession.open && activeTerminalTab === 'agent' ? undefined : 'none' }}>
-          <AgentTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={terminalGPUEnabled('agent')} tabs={terminalTabBar} key={agentSession.runId} runId={agentSession.runId} project={p.name} agent={agentName(agentSession.agent)} onDetach={bridge.openAgentTerminal ? detachAgentTerminal : undefined}
-            onClose={minimizeTerminals}
-            onState={state => setAgentSessions(s => s[p.id] ? { ...s, [p.id]: { ...s[p.id], needsInput: state.needsInput, done: state.done } } : s)} />
+        {shellSession && activeTerminalTab === 'shell' && <div className="terminal-tab-panel" role="tabpanel" aria-label="PowerShell">
+          <AgentTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={terminalGPUEnabled('shell')} tabs={terminalTabBar} key={shellSession.runId} runId={shellSession.runId} project={p.name} agent="PowerShell" onMinimize={minimizeTerminals}
+            onState={state => setShellSessions(s => s[p.id]?.runId === shellSession.runId ? { ...s, [p.id]: { ...s[p.id], done: state.done } } : s)} />
         </div>}
-        {publishTabVisible && terminalSession?.terminalRunId && terminalSession.terminalOpen && <div className="terminal-tab-panel" role="tabpanel" aria-label="发布" style={{ display: terminalSession.terminalOpen && activeTerminalTab === 'publish' ? undefined : 'none' }}>
+        {selectedExtra && <div className="terminal-tab-panel" role="tabpanel" aria-label={agentName(selectedExtra.agent)}>
+          <AgentTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={terminalGPUEnabled(selectedExtra.runId)} tabs={terminalTabBar} key={selectedExtra.runId} runId={selectedExtra.runId} project={p.name} agent={agentName(selectedExtra.agent)} onMinimize={minimizeTerminals} onClose={() => closeAgentTab(p.id, selectedExtra.runId)} />
+        </div>}
+        {agentSession && activeTerminalTab === 'agent' && <div className="terminal-tab-panel" role="tabpanel" aria-label={agentName(agentSession.agent)}>
+          <AgentTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={terminalGPUEnabled('agent')} tabs={terminalTabBar} key={agentSession.runId} runId={agentSession.runId} project={p.name} agent={agentName(agentSession.agent)} onDetach={bridge.openAgentTerminal ? detachAgentTerminal : undefined} onMinimize={minimizeTerminals}
+            onClose={() => closeAgentTab(p.id, agentSession.runId)}
+            onState={state => setAgentSessions(s => s[p.id]?.runId === agentSession.runId ? { ...s, [p.id]: { ...s[p.id], needsInput: state.needsInput, done: state.done } } : s)} />
+        </div>}
+        {terminalSession?.terminalRunId && activeTerminalTab === 'publish' && <div className="terminal-tab-panel" role="tabpanel" aria-label="发布">
           <PublishTerminal chatThemed={chatTerminalThemed} layout={chatTerminalLayout} gpuEnabled={terminalGPUEnabled('publish')} tabs={terminalTabBar} key={terminalSession.terminalRunId} runId={terminalSession.terminalRunId} project={p.name} session={terminalSession} onDetach={bridge.openPublishTerminal ? detachTerminal : undefined} onClose={minimizeTerminals} />
         </div>}
         {/* REQ-243/258：所有终端收起时只保留底部一行信息栏；PowerShell 与发布终端合并为一个「终端」按钮，默认展开 PowerShell */}
         {!terminalPanelOpen && <div className="terminal-collapsed-bar" role="toolbar" aria-label="终端">
-          {(shellSession || publishTabVisible || (agentSession && !agentTerminalDetached)) && <button className="publish-terminal-reopen" onClick={() => void openTerminal()}>终端</button>}
-          {agentSession && !agentTerminalDetached && <button className="publish-terminal-reopen" onClick={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'agent' })); setAgentSessions(s => ({ ...s, [p.id]: { ...s[p.id], open: true } })); }}>{agentName(agentSession.agent)} 终端{agentSession.needsInput && !agentSession.done ? ' · 等待输入' : ''}</button>}
+          {(shellSession || extraSessions.length > 0 || publishTabVisible || (agentSession && !agentTerminalDetached)) && <button className="publish-terminal-reopen" onClick={() => void openTerminal()}>终端</button>}
+          {agentSession && !agentTerminalDetached && <button className="publish-terminal-reopen" onClick={openAgentTab}>{agentName(agentSession.agent)} 终端{agentSession.needsInput && !agentSession.done ? ' · 等待输入' : ''}</button>}
           {aiTabVisible && <button className="publish-terminal-reopen" onClick={openAIConsole}>AI 交互{aiConsoleState.pending ? ' · 等待响应' : ''}</button>}
-          {publishTabVisible && <button className="publish-terminal-reopen" onClick={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'publish' })); setTerminalOpen(p.id, true); }}>发布输出</button>}
-          {publishTabVisible && <PublishTail runId={terminalRunId!} failure={!publishing && !!terminalSession?.result && !terminalSession.result.ok} status={publishing ? publishStep || '准备发布…' : terminalSession?.result?.ok ? '发布完成' : '发布失败：' + (terminalSession?.result?.error || '执行失败')} onOpen={() => { setTerminalTabs(t => ({ ...t, [p.id]: 'publish' })); setTerminalOpen(p.id, true); }} />}
+          {publishTabVisible && <button className="publish-terminal-reopen" onClick={openPublishTab}>发布输出</button>}
+          {publishTabVisible && <PublishTail runId={terminalRunId!} failure={!publishing && !!terminalSession?.result && !terminalSession.result.ok} status={publishing ? publishStep || '准备发布…' : terminalSession?.result?.ok ? '发布完成' : '发布失败：' + (terminalSession?.result?.error || '执行失败')} onOpen={openPublishTab} />}
         </div>}
       </>}
-      {aiTabOpen && <div className="terminal-tab-panel" role="tabpanel" aria-label="AI 交互" style={{ display: activeTerminalTab === 'ai' ? undefined : 'none' }}><AIConsole tabs={terminalTabBar} onClose={minimizeTerminals} /></div>}
+      {activeTerminalTab === 'ai' && <div className="terminal-tab-panel" role="tabpanel" aria-label="AI 交互"><AIConsole tabs={terminalTabBar} onClose={minimizeTerminals} /></div>}
       {!projectTerminals && aiTabVisible && !terminalPanelOpen && <div className="terminal-collapsed-bar" role="toolbar" aria-label="终端"><button className="publish-terminal-reopen" onClick={openAIConsole}>AI 交互{aiConsoleState.pending ? ' · 等待响应' : ''}</button></div>}
   </> : null;
 

@@ -162,7 +162,7 @@ function useTerminalRenderer(xterm: { current: Terminal | null }, enabled: boole
   }, [xterm, enabled, runId]);
 }
 
-export function PublishTerminal({ runId, project, session, onClose, onDetach, tabs, chatThemed = false, gpuEnabled = false, layout }: { runId: string; project: string; session: PublishSession; tabs?: ReactNode; chatThemed?: boolean; gpuEnabled?: boolean; layout?: TerminalLayout; onClose(): void; onDetach?(): Promise<void> }) {
+export function PublishTerminal({ runId, project, session, onClose, onDetach, tabs, chatThemed = false, gpuEnabled = false, layout }: { runId: string; project: string; session: PublishSession; tabs?: ReactNode; chatThemed?: boolean; gpuEnabled?: boolean; layout?: TerminalLayout; onClose?(): void; onDetach?(): Promise<void> }) {
   const container = useRef<HTMLDivElement>(null);
   const veil = useRef<HTMLDivElement>(null);
   const veilApi = useRef<{ show(): void; hide(): void } | null>(null);
@@ -351,7 +351,7 @@ export function PublishTerminal({ runId, project, session, onClose, onDetach, ta
       {!session.idle && <time className="terminal-elapsed" aria-label={session.running ? '运行时间' : '总用时'} dateTime={'PT' + Math.max(0, Math.floor(((session.endedAt || now) - session.startedAt) / 1000)) + 'S'}>{session.running ? '运行 ' : '用时 '}{elapsedTime(session.startedAt, session.endedAt || now)}</time>}
       {layout && <TerminalLayoutButton {...layout} />}
       {onDetach && <button className="icon-btn" aria-label="在独立窗口打开终端" title="在独立窗口打开终端" disabled={detaching} onClick={() => void detach()}>{layout ? <ExternalLink size={16} /> : <Maximize2 size={16} />}</button>}
-      <button className="icon-btn" aria-label={onDetach ? '收起终端' : '关闭终端'} title="关闭显示，发布继续运行" onClick={onClose}><Minus size={16} /></button></header>{tabs}
+      {onClose && <button className="icon-btn" aria-label="收起终端" title="收起终端" onClick={onClose}><Minus size={16} /></button>}</header>{tabs}
     <div className="publish-terminal-body" onContextMenuCapture={onContextMenu} onMouseDownCapture={onMouseDown} onMouseUp={onMouseUp}>
       <div className="publish-terminal-content" ref={container} />
       <div className="terminal-loading" ref={veil} role="status" aria-hidden={!loading && !detaching}>
@@ -377,11 +377,7 @@ export function PublishTerminalWindow({ runId, tabs }: { runId: string; tabs?: R
     void poll();
     return () => { cancelled = true; clearTimeout(timer); };
   }, [runId]);
-  async function close() {
-    try { const result = await bridge.closePublishTerminal?.(runId); if (!result?.ok) throw Error(result?.error || '无法关闭终端窗口'); }
-    catch (e: any) { setError(e.message); }
-  }
-  return <div className="publish-terminal-window">{error && <p className="terminal-window-error" role="alert">{error}</p>}{session ? <PublishTerminal tabs={tabs} runId={runId} project={session.project} session={session} onClose={() => void close()} /> : <div className="terminal-loading" role="status"><RefreshCw size={20} className="terminal-loading-spinner" /><span>{error ? '正在重试…' : '正在加载终端…'}</span></div>}</div>;
+  return <div className="publish-terminal-window">{error && <p className="terminal-window-error" role="alert">{error}</p>}{session ? <PublishTerminal tabs={tabs} runId={runId} project={session.project} session={session} /> : <div className="terminal-loading" role="status"><RefreshCw size={20} className="terminal-loading-spinner" /><span>{error ? '正在重试…' : '正在加载终端…'}</span></div>}</div>;
 }
 
 // Interactive agent sessions use the same dock as publish output, but remain
@@ -391,7 +387,7 @@ export const AGENT_INPUT_IDLE_MS = 45000;
 export function agentNeedsInput(done: boolean | undefined, idleMs: number | undefined) {
   return !done && (idleMs || 0) >= AGENT_INPUT_IDLE_MS;
 }
-export function AgentTerminal({ runId, project, agent, onClose, onDetach, onState, tabs, chatThemed = false, gpuEnabled = false, layout }: { runId: string; project: string; agent: string; tabs?: ReactNode; chatThemed?: boolean; gpuEnabled?: boolean; layout?: TerminalLayout; onClose(done: boolean): void; onDetach?(): Promise<void>; onState?(state: { needsInput: boolean; done: boolean }): void }) {
+export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDetach, onState, tabs, chatThemed = false, gpuEnabled = false, layout }: { runId: string; project: string; agent: string; tabs?: ReactNode; chatThemed?: boolean; gpuEnabled?: boolean; layout?: TerminalLayout; onMinimize?(): void; onClose?(): void | Promise<void>; onDetach?(): Promise<void>; onState?(state: { needsInput: boolean; done: boolean }): void }) {
   // ZCode 使用只读任务日志；DeepSeek Harness 由后端嵌入的聊天客户端提供交互终端
   const logOnly = agentLogOnly(agent);
   const container = useRef<HTMLDivElement>(null);
@@ -416,17 +412,31 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
   reportState.current = onState;
   useEffect(() => {
     let disposed = false, finishedSession = false, offset = 0, timer: ReturnType<typeof setTimeout>;
-    let inputQueue = Promise.resolve();
+    let inputQueue = Promise.resolve(), pendingInput = 0;
     let reportedNeedsInput: boolean | undefined, reportedDone: boolean | undefined;
-    const terminal = new Terminal({ disableStdin: logOnly, cursorBlink: !logOnly, scrollback: 20000, fontSize: 13, screenReaderMode: false, fontFamily: 'Consolas, "Microsoft YaHei", monospace', theme: resolveTerminalTheme(chatThemed) });
+    const terminal = new Terminal({ disableStdin: logOnly, cursorBlink: !logOnly, scrollback: 5000, fontSize: 13, screenReaderMode: false, fontFamily: 'Consolas, "Microsoft YaHei", monospace', theme: resolveTerminalTheme(chatThemed) });
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!);
+    // WebView2 can deliver Backspace with a regular key code during IME
+    // composition. Let the IME edit its buffer without xterm finalizing it.
+    let composing = false;
+    const compositionStart = () => { composing = true; };
+    const compositionEnd = () => { composing = false; };
+    const textarea = terminal.textarea!;
+    const agy = agent === agentName('agy');
+    if (agy) {
+      textarea.addEventListener('compositionstart', compositionStart);
+      textarea.addEventListener('compositionend', compositionEnd);
+    }
     xterm.current = terminal;
-    const selectionSub = bind(terminal);
+    const selectionSub = bind(terminal, agy ? event => {
+      const backspace = event.key === 'Backspace' || event.code === 'Backspace';
+      return !backspace || (!event.isComposing && !composing);
+    } : undefined);
     // Use a single scrollbar for normal scrollback and alternate-screen snapshots.
     const scrollbar = historyScroll.current!, spacer = historySize.current!;
     let syncingTop = -1;
     const frames: string[] = [];
-    let previousFrame = '', selectedFrame: number | null = null;
+    let historyLength = 0, previousFrame = '', selectedFrame: number | null = null;
     const history = historyView.current!;
     const showHistory = (index: number | null) => {
       const frame = index === null ? undefined : frames[index];
@@ -446,9 +456,12 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
       if (buffer.type === 'alternate') {
         const frame = Array.from({ length: terminal.rows }, (_, row) => buffer.getLine(row)?.translateToString(true) || '').join('\n');
         if (frame !== previousFrame) {
-          if (previousFrame) frames.push(previousFrame);
-          if (frames.length > 1000) {
-            frames.shift();
+          if (previousFrame) {
+            frames.push(previousFrame);
+            historyLength += previousFrame.length;
+          }
+          while (historyLength > 512 * 1024 || frames.length > 1000) {
+            historyLength -= frames.shift()!.length;
             if (selectedFrame !== null) selectedFrame = Math.max(0, selectedFrame - 1);
           }
           previousFrame = frame;
@@ -481,14 +494,30 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
     const size = () => { if (!container.current?.clientWidth || !container.current.clientHeight) return; fit.fit(); syncScroll(); if (finishedSession) return; void bridge.resizeAgent?.(runId, terminal.cols, terminal.rows).then(r => { if (!r.ok) report(r.error || '终端尺寸同步失败'); }).catch(e => report(e.message)); };
     const observer = new ResizeObserver(size); observer.observe(container.current!); size();
     const input = terminal.onData(data => {
-      inputQueue = inputQueue.then(async () => { if (disposed || logOnly) return; const r = await bridge.writeAgent?.(runId, data); if (!r?.ok) throw Error(r?.error || '终端输入失败'); }).catch(e => report(e.message));
+      if (logOnly) return;
+      if (pendingInput + data.length > 256 * 1024) {
+        report('终端输入积压，请稍后重试');
+        return;
+      }
+      pendingInput += data.length;
+      inputQueue = inputQueue.then(async () => {
+        if (disposed) return;
+        const result = await bridge.writeAgent?.(runId, data);
+        if (!result?.ok) throw Error(result?.error || '终端输入失败');
+      }).catch(e => report(e.message)).finally(() => { pendingInput -= data.length; });
     });
     const poll = async () => {
       try {
-        const r = await bridge.readAgent!(runId, offset);
+        const r = await bridge.readAgent!(runId, offset, 64 * 1024);
         if (disposed) return;
         if (!r.ok) throw Error(r.error || '读取终端失败');
-        if (r.data) terminal.write(Uint8Array.from(atob(r.data), c => c.charCodeAt(0)));
+        // Schedule the next read only after xterm parses this chunk.
+        if (r.truncated && offset !== 0) terminal.reset();
+        if (r.data) {
+          const bytes = Uint8Array.from(atob(r.data), c => c.charCodeAt(0));
+          await new Promise<void>(resolve => terminal.write(bytes, resolve));
+          if (disposed) return;
+        }
         offset = r.offset || 0;
         const finished = !!r.done;
         finishedSession = finished;
@@ -505,7 +534,7 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
       if (!disposed) timer = setTimeout(() => void poll(), 100);
     };
     terminal.focus(); void poll();
-    return () => { disposed = true; clearTimeout(timer); observer.disconnect(); scrollbar.removeEventListener('scroll', scrollHistory); scrollSub.dispose(); writeSub.dispose(); input.dispose(); selectionSub.dispose(); terminal.dispose(); xterm.current = null; };
+    return () => { disposed = true; clearTimeout(timer); observer.disconnect(); scrollbar.removeEventListener('scroll', scrollHistory); scrollSub.dispose(); writeSub.dispose(); input.dispose(); selectionSub.dispose(); textarea.removeEventListener('compositionstart', compositionStart); textarea.removeEventListener('compositionend', compositionEnd); terminal.dispose(); xterm.current = null; };
   }, [runId]);
   useTerminalRenderer(xterm, gpuEnabled, runId);
   useEffect(() => {
@@ -516,23 +545,20 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     return () => observer.disconnect();
   }, [chatThemed]);
-  async function stop() {
+  async function close() {
     setStopping(true);
-    try {
-      const result = await bridge.stopAgent?.(runId);
-      if (!result?.ok) throw Error(result?.error || '停止失败');
-    } catch (e: any) { setError(e.message); }
+    try { await onClose?.(); }
+    catch (e: any) { setError(e.message); }
     finally { setStopping(false); }
   }
   return <section className="publish-terminal" aria-label={agent + (logOnly ? ' 任务日志' : ' 交互终端')} data-run-id={runId}>
     <header>
       <strong>Terminal · {project} · {agent}</strong>
       <span className={'terminal-status' + (waiting && !done ? ' waiting' : '')} role="status">{copyMessage || error || (done ? '会话已结束' : logOnly ? '任务执行日志 · 不支持输入 · 结果以待验证回写为准' : waiting ? '可能等待输入，请在终端处理交互' : '可在终端输入，与 ' + agent + ' 沟通')}</span>
-      {!chatThemed && <button className="btn sm" disabled={done || stopping} onClick={() => void stop()}>停止</button>}
       {layout && <TerminalLayoutButton {...layout} />}
       {onDetach && <button className="icon-btn" aria-label={'在独立窗口打开 ' + agent + ' 终端'} title="在独立窗口打开终端" disabled={detaching} onClick={() => void detach()}>{layout ? <ExternalLink size={16} /> : <Maximize2 size={16} />}</button>}
-      <button className="icon-btn" aria-label={done ? '关闭 ' + agent + ' 终端' : '收起 ' + agent + ' 终端'} title={done ? '关闭终端' : '收起后继续运行'} onClick={() => onClose(done)}><Minus size={16} /></button>
-      {chatThemed && <button className="icon-btn" aria-label="停止终端进程" title="停止终端进程" disabled={done || stopping} onClick={() => void stop()}><X size={16} /></button>}
+      {onMinimize && <button className="icon-btn" aria-label={'收起 ' + agent + ' 终端'} title="收起终端" onClick={onMinimize}><Minus size={16} /></button>}
+      {onClose && <button className="icon-btn" aria-label={'关闭 ' + agent + ' 终端'} title="停止进程并关闭终端" disabled={stopping || detaching} onClick={() => void close()}><X size={16} /></button>}
     </header>
     {tabs}
     <div className="publish-terminal-body" onContextMenuCapture={onContextMenu} onMouseDownCapture={onMouseDown} onMouseUp={onMouseUp}>
@@ -543,28 +569,20 @@ export function AgentTerminal({ runId, project, agent, onClose, onDetach, onStat
   </section>;
 }
 
-// 指派终端的独立窗口（REQ-212）：与主窗口共享同一个后端会话，关闭窗口不结束会话。
-export function AgentTerminalWindow({ runId, project, agent, tabs }: { runId: string; project: string; agent: string; tabs?: ReactNode }) {
-  const [error, setError] = useState('');
-  async function close() {
-    try { const result = await bridge.closeAgentTerminal?.(runId); if (!result?.ok) throw Error(result?.error || '无法关闭终端窗口'); }
-    catch (e: any) { setError(e.message); }
-  }
-  return <div className="publish-terminal-window">{error && <p className="terminal-window-error" role="alert">{error}</p>}<AgentTerminal tabs={tabs} runId={runId} project={project} agent={agent} onClose={() => void close()} /></div>;
-}
-
 export function TerminalWindow({ runId, project, agent }: { runId: string; project: string; agent: string }) {
   const [peers, setPeers] = useState<TerminalPeer[]>([{ runId, agent }]);
   const [active, setActive] = useState(runId);
   const [projectName, setProjectName] = useState(project);
+  const peerRevision = useRef(0);
   useEffect(() => {
     let disposed = false, timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
+      const revision = peerRevision.current;
       try {
         const published = agent ? undefined : await bridge.getPublishTerminal?.(runId);
         const result = agent ? await bridge.agentTerminalStatus?.(runId) : published;
-        if (!disposed && result?.ok) {
-          if (result.peers?.length) setPeers(result.peers);
+        if (!disposed && revision === peerRevision.current && result?.ok) {
+          if (result.peers) setPeers(result.peers);
           if (published?.session?.project) setProjectName(published.session.project);
         }
       } catch { /* Keep the existing tabs while the backend reconnects. */ }
@@ -573,9 +591,24 @@ export function TerminalWindow({ runId, project, agent }: { runId: string; proje
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
   }, [runId, agent]);
-  const selected = peers.some(peer => peer.runId === active) ? active : peers[0]?.runId;
-  const tabs = <div className="terminal-tabs" role="tablist" aria-label="终端会话">{peers.map(peer => <button key={peer.runId} className="terminal-tab" role="tab" aria-selected={selected === peer.runId} onClick={() => setActive(peer.runId)}>{peer.agent ? agentName(peer.agent) : '发布'}</button>)}</div>;
-  return <div className="terminal-group-window">{peers.map(peer => <div key={peer.runId} className="terminal-window-panel" role="tabpanel" aria-label={peer.agent ? agentName(peer.agent) : '发布'} style={{ display: selected === peer.runId ? undefined : 'none' }}>
-    {peer.agent ? <AgentTerminalWindow runId={peer.runId} project={projectName} agent={agentName(peer.agent)} tabs={tabs} /> : <PublishTerminalWindow runId={peer.runId} tabs={tabs} />}
-  </div>)}</div>;
+  async function closeTab(peerId: string) {
+    const result = await bridge.dismissAgent?.(peerId);
+    if (!result?.ok) throw Error(result?.error || '无法停止终端进程');
+    peerRevision.current++;
+    const status = agent ? await bridge.agentTerminalStatus?.(runId) : await bridge.getPublishTerminal?.(runId);
+    if (!status?.ok) throw Error(status?.error || '无法同步终端标签');
+    const remaining = (status.peers ?? []).filter(peer => peer.runId !== peerId);
+    if (agent && !remaining.length) {
+      const closed = await bridge.closeAgentTerminal?.(runId);
+      if (!closed?.ok) throw Error(closed?.error || '无法关闭终端窗口');
+    }
+    setPeers(remaining);
+  }
+  const selected = peers.find(peer => peer.runId === active) || peers[0];
+  const tabs = <div className="terminal-tabs" role="tablist" aria-label="终端会话">{peers.map(peer => <button key={peer.runId} className="terminal-tab" role="tab" aria-selected={selected?.runId === peer.runId} onClick={() => setActive(peer.runId)}>{peer.agent ? agentName(peer.agent) : '发布'}</button>)}</div>;
+  return <div className="terminal-group-window">{selected && <div key={selected.runId} className="terminal-window-panel" role="tabpanel" aria-label={selected.agent ? agentName(selected.agent) : '发布'}>
+    {selected.agent
+      ? <div className="publish-terminal-window"><AgentTerminal runId={selected.runId} project={projectName} agent={agentName(selected.agent)} tabs={tabs} onClose={() => closeTab(selected.runId)} /></div>
+      : <PublishTerminalWindow runId={selected.runId} tabs={tabs} />}
+  </div>}</div>;
 }

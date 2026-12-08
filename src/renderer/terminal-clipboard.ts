@@ -119,9 +119,10 @@ export function useTerminalClipboard(xterm?: React.RefObject<Terminal | null>) {
     }
   }
 
-  function bind(terminal: Terminal) {
+  function bind(terminal: Terminal, acceptKey?: (event: KeyboardEvent) => boolean) {
     // Keep plain Ctrl+C available for the program running inside xterm.
     terminal.attachCustomKeyEventHandler(event => {
+      if (acceptKey?.(event) === false) return false;
       if (!event.ctrlKey || event.altKey || event.metaKey) return true;
       const key = event.key.toLowerCase();
       if (key !== 'v' && !(key === 'c' && event.shiftKey)) return true;
