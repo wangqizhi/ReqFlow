@@ -83,6 +83,21 @@ function formatReset(at: number) {
   return date.getMonth() + 1 + '/' + date.getDate() + ' ' + clock(date);
 }
 
+const quotaWindowOrder = ['5 小时', '每天', '每周', '每月'];
+function orderUsageLines(lines: AgentUsageLine[]) {
+  const groups = new Map<string, AgentUsageLine[]>();
+  for (const line of lines) {
+    const group = line.group || '';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(line);
+  }
+  const rank = (line: AgentUsageLine) => {
+    const index = quotaWindowOrder.indexOf(line.label);
+    return index === -1 ? quotaWindowOrder.length : index;
+  };
+  return Array.from(groups.values()).flatMap(group => group.sort((a, b) => rank(a) - rank(b)));
+}
+
 export function AgentUsageButton({ settings, providers }: { settings?: AgentUsageSettings; providers: AgentUsageProvider[] }) {
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<Record<string, UsageState>>({});
@@ -174,7 +189,7 @@ export function AgentUsageButton({ settings, providers }: { settings?: AgentUsag
               {!lines.length
                 ? <p className={error && !result?.loading ? 'agent-usage-error' : undefined}>{result?.loading || !result ? '正在查询…' : error}</p>
                 : <>
-                  {lines.map((line, index) => {
+                  {orderUsageLines(lines).map((line, index) => {
                     const name = (line.group ? line.group + ' · ' : '') + line.label;
                     const percent = line.remainingPercent == null ? '' : '剩余 ' + Number(line.remainingPercent.toFixed(1)) + '%';
                     // 额度压成一行：名称、进度、剩余与重置时间；只有带用量明细时才另起一行。

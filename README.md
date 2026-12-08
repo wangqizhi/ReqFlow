@@ -12,6 +12,8 @@ ReqFlow 2.0 是面向个人开发者的 Windows 桌面工作台，使用 Go/MyGO
 
 本地项目的终端默认提供一个 PowerShell 标签。点击终端栏的「+」可在项目目录新建 PowerShell 标签。关闭额外的 PowerShell 或指派终端会停止该标签中的进程。发布和默认 PowerShell 标签可收起。聊天模式可在底部停靠或在聊天区展开同一终端。
 
+在 agy 指派终端中，中文输入法组字期间的回车和退格由输入法处理。顶栏「用量与余额」中的订阅额度按周期由短到长显示，例如先显示 5 小时额度，再显示每周额度。
+
 ## 下载与安装
 
 前往 [GitHub Releases](https://github.com/wangqizhi/ReqFlow/releases) 下载已发布的 Windows x64 安装包：

@@ -416,8 +416,9 @@ export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDe
     let reportedNeedsInput: boolean | undefined, reportedDone: boolean | undefined;
     const terminal = new Terminal({ disableStdin: logOnly, cursorBlink: !logOnly, scrollback: 5000, fontSize: 13, screenReaderMode: false, fontFamily: 'Consolas, "Microsoft YaHei", monospace', theme: resolveTerminalTheme(chatThemed) });
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!);
-    // WebView2 can deliver Backspace with a regular key code during IME
-    // composition. Let the IME edit its buffer without xterm finalizing it.
+    // WebView2 can report ordinary key codes during composition. Keep them
+    // with the IME so xterm cannot finalize composition or clear the textarea
+    // on Enter before the IME has handled the key.
     let composing = false;
     const compositionStart = () => { composing = true; };
     const compositionEnd = () => { composing = false; };
@@ -428,10 +429,7 @@ export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDe
       textarea.addEventListener('compositionend', compositionEnd);
     }
     xterm.current = terminal;
-    const selectionSub = bind(terminal, agy ? event => {
-      const backspace = event.key === 'Backspace' || event.code === 'Backspace';
-      return !backspace || (!event.isComposing && !composing);
-    } : undefined);
+    const selectionSub = bind(terminal, agy ? event => !composing && !event.isComposing : undefined);
     // Use a single scrollbar for normal scrollback and alternate-screen snapshots.
     const scrollbar = historyScroll.current!, spacer = historySize.current!;
     let syncingTop = -1;
