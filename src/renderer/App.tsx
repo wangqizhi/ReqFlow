@@ -40,7 +40,7 @@ import { StatsPanel } from './stats-panel';
 import { createTaskCompletionAlertState, detectNewAgentCompletions } from './task-completion-alert';
 import { localDate, matchesSchedule } from '../core/dates';
 import { AIConsole, aiConsole, useAIConsole } from './ai-console';
-import { continuePrompt, executionDuration, itemExecuting, sessionOwnsItem, stalledSessionItems, type AgentSession } from './agent-session';
+import { canResumeAgent, continuePrompt, executionDuration, itemExecuting, sessionOwnsItem, stalledSessionItems, type AgentSession } from './agent-session';
 import { matchesShortcut, useShortcutSettings } from './shortcuts';
 
 const labels: Record<string, string> = {
@@ -903,12 +903,13 @@ export default function App() {
   }
 
   // REQ-205/206/216：在提交验证弹窗指派 Codex / pi / Claude Code / DeepSeek Harness，终端立即执行这条需求并进入「执行中」
-  async function startAgentSession(items: { id: string }[], agent: string) {
-    if (!p || codexBusy) return;
-    const projectId = p.id;
+  async function startAgentSession(items: { id: string }[], agent: string, project = p, claimRun?: string) {
+    if (!project || codexBusy) return;
+    const projectId = project.id;
     setCodexBusy(true);
     try {
-      const result = await bridge.startAgent?.(projectId, agent, items.map(item => item.id));
+      const result = claimRun ? await bridge.resumeAgent?.(projectId, items[0].id, claimRun)
+        : await bridge.startAgent?.(projectId, agent, items.map(item => item.id));
       if (!result?.ok || !result.runId) throw Error(result?.error || '当前桌面版不支持交互终端');
       // 重复指派同一需求会复用已有会话，以后端返回的实际 Agent 为准
       const actual = result.agent && TERMINAL_AGENTS.includes(result.agent) ? result.agent : agent;
@@ -917,22 +918,33 @@ export default function App() {
       setAgentSessions(sessions => {
         const previous = sessions[projectId];
         const ids = result.items || items.map(item => item.id);
-        const assignments = result.assignments || Object.fromEntries(p.items.flatMap(item => {
+        const assignments = result.assignments || Object.fromEntries(project.items.flatMap(item => {
           if (!ids.includes(item.id)) return [];
           const saved = previous?.runId === result.runId ? previous?.assignments[item.id] : undefined;
           if (saved) return [[item.id, saved]];
-          const batch = scheduledBatch(p, item);
+          const batch = scheduledBatch(project, item);
           return batch ? [[item.id, { version: item.version, batchId: batch.id }]] : [];
         }));
-        return { ...sessions, [projectId]: { runId: result.runId!, open: true, assignments, agent: actual, startedAt: previous?.runId === result.runId ? previous.startedAt : Date.now() } };
+        return { ...sessions, [projectId]: { runId: result.runId!, open: true, assignments, agent: actual, preserveClaim: result.preserveClaim, startedAt: previous?.runId === result.runId ? previous.startedAt : Date.now() } };
       });
+      if (mode === 'EXECUTING' || projectId !== p?.id) {
+        switchProject(projectId);
+        setTabState('executing');
+      } else {
+        setTab('executing');
+      }
       selectTerminalTab(projectId, 'agent');
       setCompleteConfirm(null);
       setAssignModal(null);
-      setTab('executing');
-      notify(agentLogOnly(actual) ? '已启动 ' + agentName(actual) + ' 任务日志，等待插件完成需求' : '已在终端启动 ' + agentName(actual) + '，需求进入执行中');
+      notify(claimRun ? '正在恢复 ' + agentName(actual) + ' 会话，请查看终端'
+        : agentLogOnly(actual) ? '已启动 ' + agentName(actual) + ' 任务日志，等待插件完成需求' : '已在终端启动 ' + agentName(actual) + '，需求进入执行中');
     } catch (e: any) { notify(e.message, 'err'); }
     finally { setCodexBusy(false); }
+  }
+
+  function resumeAgentSession(project: Project, item: Item) {
+    const execution = activeAIExecution(item);
+    if (execution) void startAgentSession([item], execution.client, project, execution.runId);
   }
 
   // 运行验证源（REQ-077）：按钮移到顶部「浏览项目 / 发布」旁，仅项目配置了验证源时出现
@@ -1121,6 +1133,7 @@ export default function App() {
         }).catch(() => { /* 会话可能刚结束，交由结束分支释放 */ });
         continue;
       }
+      if (session.preserveClaim) continue;
       const releasable = stalled.filter(i => i.aiExecution?.runId && !agentReleasedRef.current.has(i.id + ':' + i.aiExecution.runId));
       if (!releasable.length) continue;
       void (async () => {
@@ -1943,7 +1956,10 @@ export default function App() {
               <div className="criteria" tabIndex={0} role="region" aria-label="验收条件">{i.criteria.length ? i.criteria.map((c, n) => <p key={n}><Check size={13} /><span>{c}</span></p>) : <p>按需求说明确认结果即可。</p>}</div>
               <ExecutionInfo item={i} session={session} project={project} now={executionClock} />
               <div className="next-step">{activeAIExecution(i) ? '任务已被独占领取；AI 完成后会进入待验证。中断后可手动释放任务。' : '已在交互终端执行；可进入项目在终端输入沟通，完成后自动转入待验证。'}</div>
-              <div className="card-actions"><button className="btn" onClick={() => { switchProject(project.id); setTabState('executing'); }}>进入项目</button></div>
+              <div className="card-actions">
+                {bridge.resumeAgent && canResumeAgent(i, session, project) && <button className="btn" disabled={codexBusy || busy} onClick={() => resumeAgentSession(project, i)}>恢复</button>}
+                <button className="btn" onClick={() => { switchProject(project.id); setTabState('executing'); }}>进入项目</button>
+              </div>
             </div></article>;
           })}
         </>}</div></div> : mode === 'CONTENT' ? <ContentWorkspace projects={data.projects} prompts={data.contextPrompts || []} busy={busy} apply={act} notify={notify} /> : mode === 'CHAT' && p ? (
@@ -1977,6 +1993,8 @@ export default function App() {
             onRevertItem={item => void revertItem(item)}
             onRevertItems={items => setChatRevert({ project: p.id, items })}
             onReleaseItems={confirmChatRelease}
+            onResumeItem={bridge.resumeAgent ? (item: Item) => resumeAgentSession(p, item) : undefined}
+            resuming={codexBusy}
             onVerifyPass={item => void recordPass(item)}
             onVerifyFail={item => openReturnDialog(item, 'verify')}
             onReopenArchived={item => openReturnDialog(item, 'regress')}
@@ -2260,6 +2278,7 @@ export default function App() {
                         {i.status === 'archived' && <button className="btn" disabled={busy} onClick={() => openReturnDialog(i, 'regress')}>重新打开</button>}
                         </>}
                         {activeAIExecution(i) && <button className="btn primary" disabled={busy} onClick={() => submitItem(i)}>提交验证</button>}
+                        {p && bridge.resumeAgent && canResumeAgent(i, agentSession, p) && <button className="btn" disabled={codexBusy || busy} onClick={() => resumeAgentSession(p, i)}>恢复</button>}
                         {activeAIExecution(i) && <button className="btn" disabled={busy} onClick={() => setReleaseItem(i)}>释放任务</button>}
                         <button className="btn" onClick={() => { setEditing(i); setModal('detail'); }}>查看详情</button>
                       </div>

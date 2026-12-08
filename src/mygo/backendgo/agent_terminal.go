@@ -61,6 +61,7 @@ type agentRun struct {
 	items        []string
 	assignments  map[string]agentAssignment // Protected by Backend.agentMu, like items.
 	agent        string
+	claimRun     string // A resumed terminal must retain the original claim if it exits again.
 	output       []byte
 	total        int64
 	lastWrite    int64 // 最近一次 PTY 输出的 Unix 毫秒；total 为 0 时无效
@@ -130,6 +131,9 @@ func (r *agentRun) collect() {
 
 // One interactive session receives a combined prompt for all selected requirements.
 func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
+	if channel == "agent:resume" {
+		return b.resumeAgent(desktopText(args, 0), desktopText(args, 1), desktopText(args, 2))
+	}
 	if channel == "agent:shell:start" {
 		project := desktopText(args, 0)
 		p, err := b.desktopProject(project)
@@ -411,11 +415,15 @@ func (b *Backend) waitAgent(r *agentRun, drained <-chan struct{}) {
 	if err != nil {
 		message = fmt.Sprintf("\r\n[%s 会话结束：%v]\r\n", agentTerminalLabel(r.agent), err)
 	}
-	count, releaseErr := b.releaseAgentExecutions(r)
-	if releaseErr != nil {
-		message += fmt.Sprintf("[释放任务失败：%v；请在执行中页面释放剩余任务]\r\n", releaseErr)
-	} else if count > 0 {
-		message += fmt.Sprintf("[已释放 %d 条任务，可在排期表重新指派]\r\n", count)
+	if r.claimRun != "" {
+		message += "[原领取记录已保留，未完成的任务可在执行中页面恢复或释放]\r\n"
+	} else {
+		count, releaseErr := b.releaseAgentExecutions(r)
+		if releaseErr != nil {
+			message += fmt.Sprintf("[释放任务失败：%v；请在执行中页面释放剩余任务]\r\n", releaseErr)
+		} else if count > 0 {
+			message += fmt.Sprintf("[已释放 %d 条任务，可在排期表重新指派]\r\n", count)
+		}
 	}
 	b.agentMu.Lock()
 	defer b.agentMu.Unlock()
@@ -553,7 +561,7 @@ func agentStarted(id string, run *agentRun) map[string]any {
 	for itemID, assignment := range run.assignments {
 		assignments[itemID] = map[string]any{"version": assignment.version, "batchId": assignment.batch}
 	}
-	return desktopOK(map[string]any{"runId": id, "agent": run.agent, "items": run.items, "assignments": assignments})
+	return desktopOK(map[string]any{"runId": id, "agent": run.agent, "items": run.items, "assignments": assignments, "preserveClaim": run.claimRun != ""})
 }
 
 func agentHasCurrentAssignments(project map[string]any, run *agentRun, includeVerification bool) bool {

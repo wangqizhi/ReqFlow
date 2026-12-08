@@ -111,7 +111,7 @@ export async function readRun(config, cwd, runDir, options = {}) {
     // that the user can use to identify and explicitly release interrupted work.
     await fs.mkdir(runDir, { recursive: true });
     await fs.writeFile(path.join(runDir, runId + '.claim.json'), JSON.stringify({ runId, cwd, projectId: p.id, config, items: eligible.map(i => i.id) }), { flag: 'wx', mode: 0o600 });
-    const claimed = await callCli(config, ['execution', 'claim', '--project', p.id, '--run', runId, '--client', 'pi', '--claims',
+    const claimed = await callCli(config, ['execution', 'claim', '--project', p.id, '--run', runId, '--client', 'pi', ...(options.session ? ['--session', options.session] : []), '--claims',
       JSON.stringify(eligible.map(i => ({ id: i.id, version: i.requirement.version, batchId: i.batchId, hash: i.hash })))]);
     p = claimed.project;
     const owned = new Set(claimed.items.map(i => i.id));
@@ -315,7 +315,7 @@ export async function main(argv, requirement) {
     return { ok: true, matchedProjectId, matchError,
       projects: w.state.projects.map(p => ({ id: p.id, name: p.name, dir: p.dir || null })) };
   }
-  if (command === 'read' || command === 'inspect') return readRun(config, cwd, path.join(path.dirname(configFile), 'runs'), { claim: command === 'read', ids: opts.ids ? opts.ids.split(',').filter(Boolean) : undefined });
+  if (command === 'read' || command === 'inspect') return readRun(config, cwd, path.join(path.dirname(configFile), 'runs'), { claim: command === 'read', session: opts.session, ids: opts.ids ? opts.ids.split(',').filter(Boolean) : undefined });
   fail('支持 configure / doctor / projects / inspect / read / complete / create');
 }
 

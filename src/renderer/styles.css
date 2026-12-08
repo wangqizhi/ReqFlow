@@ -2583,11 +2583,16 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 :root[data-theme="dark"] .chat-flow-failure { background: var(--panel-2); color: var(--ink); }
 .chat-flow-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .chat-flow-card-actions .btn { height: 24px; padding: 0 8px; font-size: 11.5px; white-space: nowrap; }
+.chat-flow-card-actions.is-executing { flex-wrap: nowrap; }
+.chat-flow-card-actions.is-executing .btn { flex-shrink: 0; }
 .chat-flow-exec-note {
   display: inline-flex; align-items: center; gap: 4px;
-  font-size: 11.5px; color: var(--accent-dark);
+  min-width: 0; font-size: 11.5px; color: var(--accent-dark);
 }
-.chat-flow-exec-elapsed { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chat-flow-exec-note svg { flex-shrink: 0; }
+.chat-flow-exec-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-flow-card-top .status.executing { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.chat-flow-exec-elapsed { color: var(--muted); font-variant-numeric: tabular-nums; }
 .chat-flow-more { width: 100%; justify-content: center; }
 
 /* REQ-360：对话内需求池调整卡片与需求状态胶囊 */

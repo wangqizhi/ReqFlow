@@ -733,6 +733,13 @@
       await click(scheduleToggle);
       const openStage = [...document.querySelectorAll('.chat-flow-stage-toggle[aria-expanded="true"]')];
       checks.flowAccordionAndCounts = { ok: openStage.length === 1 && openStage[0] === scheduleToggle && !!waiting && !!executing?.classList.contains('has-pending') };
+      const executingCard = document.querySelector('.stage-schedule .chat-flow-card:has(.status.executing)');
+      const executionBadge = executingCard?.querySelector('.chat-flow-card-top .status.executing');
+      const executionButtons = [...(executingCard?.querySelectorAll('.chat-flow-card-actions button') || [])];
+      checks.flowExecutionCard = { ok: !!executionBadge?.querySelector('.chat-flow-exec-elapsed')?.textContent.trim()
+        && executionButtons.some(button => button.textContent.trim() === '详情')
+        && executionButtons.some(button => button.textContent.trim() === '释放任务')
+        && executionButtons.every(button => Math.abs(button.getBoundingClientRect().y - executionButtons[0].getBoundingClientRect().y) < 3) };
 
       await click(document.querySelector('.chat-flow-tools [aria-label="项目设置"]'));
       const projectDialog = document.querySelector('.project-guide-dialog');
@@ -1656,7 +1663,9 @@
     const globalVersionCard = [...document.querySelectorAll('.execution-list .req-card')].find(card => card.querySelector('.body-copy')?.textContent === '完成说明UI检查');
     checks.globalComponentVersions = { ok: globalVersionCard?.querySelector('.verification-version')?.textContent.includes('3.0.0') && globalVersionCard.querySelector('.verification-components')?.textContent.includes('frontend：1.2.3') && globalVersionCard.querySelector('.verification-components')?.textContent.includes('backend：2.3.4') };
     await click([...document.querySelectorAll('.execution-page .segmented button')].find(el => el.textContent.startsWith('执行中')));
-    await click([...document.querySelectorAll('.execution-list .req-card')].find(card => projectExecutionCards.includes(card.querySelector('code').textContent)).querySelector('.card-actions button'));
+    const executionCard = [...document.querySelectorAll('.execution-list .req-card')].find(card => projectExecutionCards.includes(card.querySelector('code').textContent));
+    const actions = [...executionCard.querySelectorAll('.card-actions button')];
+    await click(actions.find(action => action.textContent === '进入项目'));
     await waitFor(() => !!document.querySelector('.navtab.active')?.textContent.startsWith('执行中'));
     checks.globalExecutionList.ok &&= !document.querySelector('.execution-page') && document.querySelectorAll('.req-card').length === 5;
     const timeBefore = document.querySelector('.execution-info').textContent;

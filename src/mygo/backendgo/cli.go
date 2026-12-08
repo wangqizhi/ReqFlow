@@ -2,6 +2,7 @@ package backendgo
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -298,7 +299,8 @@ func coreCLIDispatch(s *WorkspaceService, command string, a map[string]any, vers
 		if err := json.Unmarshal([]byte(coreString(a["claims"])), &claims); err != nil {
 			return nil, errors.New("--claims 需要 JSON 数组")
 		}
-		r, err := s.Mutate(map[string]any{"op": "executionClaim", "project": a["project"], "claims": claims, "run": a["run"], "client": a["client"]}, nil)
+		session := cmp.Or(coreString(a["session"]), os.Getenv(usageSessionEnv[coreString(a["client"])]))
+		r, err := s.Mutate(map[string]any{"op": "executionClaim", "project": a["project"], "claims": claims, "run": a["run"], "client": a["client"], "session": session}, nil)
 		if err != nil {
 			return nil, err
 		}

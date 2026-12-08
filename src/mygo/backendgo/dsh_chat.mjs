@@ -68,6 +68,7 @@ function resolveDsh() {
 const dshBin = resolveDsh();
 
 let sessionId = '';
+let resumeSessionId = args.get('resume') || '';
 let running = false;
 let child = null;
 let printedText = false;
@@ -197,7 +198,8 @@ function startRuntime() {
 `, 'utf8');
   const proc = spawn(process.execPath, [dshBin, '--profile', profile, '--patch', patch], {
     cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, DSH_PERMISSION_MODE: permission, REQFLOW_DSH_BIN: dshBin },
+    env: { ...process.env, DSH_PERMISSION_MODE: permission, REQFLOW_DSH_BIN: dshBin,
+      REQFLOW_RESUME_SESSION: resumeSessionId, REQFLOW_RESUME_RUN_FILE: args.get('run-file') || '', REQFLOW_RESUME_CWD: cwd },
   });
   child = proc;
   let buffered = '';
@@ -230,7 +232,10 @@ function startRuntime() {
     finishTurn();
     if (launchDirectory) { rmSync(launchDirectory, { recursive: true, force: true }); launchDirectory = ''; }
     if (closed) process.exit(0);
-    else if (sessionId) { sessionId = ''; freshSession = true; line(yellow('原实例已结束，下一条输入将开始新会话。')); }
+    else if (sessionId) {
+      sessionId = '';
+      if (!resumeSessionId) { freshSession = true; line(yellow('原实例已结束，下一条输入将开始新会话。')); }
+    }
   });
   return proc;
 }
@@ -250,7 +255,7 @@ function runTurn(task) {
     pendingTurn = resolve;
     try {
       const proc = startRuntime();
-      proc.stdin.write(JSON.stringify({ type: 'prompt', task: String(task ?? ''), fresh: freshSession }) + '\n', 'utf8');
+      proc.stdin.write(JSON.stringify({ type: 'prompt', task: String(task ?? ''), fresh: freshSession, resumeSessionId }) + '\n', 'utf8');
       freshSession = false;
     } catch (error) { showError(error.message); finishTurn(); }
   });
@@ -297,7 +302,7 @@ function handleLine(input) {
   if (!text) { rl.prompt(); return; }
   if (text === '/exit' || text === '/quit') { shutdown(0); return; }
   if (text === '/new') {
-    sessionId = ''; freshSession = true;
+    sessionId = ''; resumeSessionId = ''; freshSession = true;
     line(dim('已开始新会话（复用运行实例）。'));
     rl.prompt();
     return;

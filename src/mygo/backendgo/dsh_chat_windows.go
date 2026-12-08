@@ -92,7 +92,7 @@ func dshChatInvocation(node, script, taskFile, root, label, permission string) s
 
 // startDshChatPTY 在项目目录启动 DeepSeek Harness 交互终端：先执行指派任务，
 // 随后在同一个终端里继续对话。
-func startDshChatPTY(root, prompt, label string) (agentPTY, error) {
+func startDshChatPTY(root, prompt, label string, recovery ...agentRecovery) (agentPTY, error) {
 	node, err := dshNodePath()
 	if err != nil {
 		return nil, err
@@ -112,7 +112,12 @@ func startDshChatPTY(root, prompt, label string) (agentPTY, error) {
 		return nil, err
 	}
 	file.Close()
-	pty, err := conpty.Start(dshChatInvocation(node, script, name, root, label, dshPermissionMode()), conpty.ConPtyWorkDir(root), conpty.ConPtyDimensions(100, 24))
+	command := dshChatInvocation(node, script, name, root, label, dshPermissionMode())
+	if len(recovery) > 0 {
+		r := recovery[0]
+		command += " --resume " + syscall.EscapeArg(r.session) + " --run-file " + syscall.EscapeArg(r.runFile)
+	}
+	pty, err := conpty.Start(command, conpty.ConPtyWorkDir(root), conpty.ConPtyDimensions(100, 24))
 	if err != nil {
 		os.Remove(name)
 		return nil, err

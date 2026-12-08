@@ -45,6 +45,9 @@ func claimAIExecution(p, a map[string]any, now string) error {
 			continue
 		}
 		i["aiExecution"] = map[string]any{"runId": a["run"], "client": a["client"], "startedAt": now, "version": i["version"], "batchId": b["id"]}
+		if session := coreString(a["session"]); agentSessionID.MatchString(session) {
+			coreMap(i["aiExecution"])["sessionId"] = session
+		}
 		coreHistory(i, map[string]any{"event": "AI 领取任务", "time": now, "client": a["client"], "runId": a["run"]})
 	}
 	return nil

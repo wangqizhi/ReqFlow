@@ -69,6 +69,7 @@ const channels = {
   getPublishVersionStatus: 'publish:version-status',
   startShell: 'agent:shell:start',
   startAgent: 'agent:start',
+  resumeAgent: 'agent:resume',
   readAgent: 'agent:read',
   dismissAgent: 'agent:dismiss',
   agentStatus: 'agent:status',

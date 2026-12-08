@@ -10,6 +10,7 @@ export type AgentSession = {
   startedAt: number;
   needsInput?: boolean;
   done?: boolean;
+  preserveClaim?: boolean;
 };
 
 export function executionDuration(start: string, end = Date.now()) {
@@ -34,6 +35,11 @@ export function sessionOwnsItem(item: Item, session?: AgentSession, project?: Pr
 export function itemExecuting(item: Item, session?: AgentSession, project?: Project) {
   return !item.archived && item.status !== 'archived' && item.status !== 'pending_verification'
     && (!!activeAIExecution(item) || sessionOwnsItem(item, session, project));
+}
+
+export function canResumeAgent(item: Item, session?: AgentSession, project?: Project) {
+  const execution = activeAIExecution(item);
+  return !!execution && execution.client !== 'opencode' && !sessionOwnsItem(item, session, project);
 }
 
 // REQ-248：同一会话中已有需求转入待验证、但仍有需求停留在执行中时，返回仍需推动的需求。

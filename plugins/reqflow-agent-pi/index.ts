@@ -28,7 +28,10 @@ export default function (pi: ExtensionAPI) {
     const match = await matchProject(list.projects, project.dir);
     if (match.project.id !== id) throw new Error("项目目录绑定不唯一，或发生变化，请先检查 ReqFlow 绑定。");
     const cwd = id === list.matchedProjectId ? ctx.cwd : project.dir;
-    const result = await main([execute ? "read" : "inspect", "--cwd", cwd]);
+    const args = [execute ? "read" : "inspect", "--cwd", cwd];
+    const session = ctx.sessionManager?.getSessionId?.();
+    if (execute && session && id === list.matchedProjectId) args.push("--session", session);
+    const result = await main(args);
     if (!result.ok) return result;
     if (result.project.id !== id) throw new Error("读取过程中项目绑定变化，请重新选择。");
     active = execute && result.runFile ? { runFile: result.runFile, cwd } : undefined;
@@ -94,10 +97,14 @@ export default function (pi: ExtensionAPI) {
     executionMode: "sequential",
     parameters: Type.Object({ items: Type.Array(Type.Object({ id: Type.String(), summary: Type.String(), validation: Type.String(), usage: Type.Optional(Type.Array(Type.Object({ model: Type.String(), reasoningEffort: Type.Optional(Type.String()), inputTokens: Type.Number(), outputTokens: Type.Number(), cachedInputTokens: Type.Optional(Type.Number()), reasoningOutputTokens: Type.Optional(Type.Number()), source: Type.Optional(Type.String()), sessionId: Type.Optional(Type.String()), scope: Type.Optional(Type.String()) }))) }), { minItems: 1 }) }),
     async execute(_id, params, _signal, _update, ctx) {
-      if (!active) throw new Error("本会话没有有效领取快照，请先调用 reqflow_read 或 /reqflow。");
+      const sessionId = ctx?.sessionManager?.getSessionId?.();
+      const { REQFLOW_RESUME_SESSION, REQFLOW_RESUME_RUN_FILE, REQFLOW_RESUME_CWD } = process.env;
+      const snapshot = active ?? (sessionId && sessionId === REQFLOW_RESUME_SESSION && REQFLOW_RESUME_RUN_FILE && REQFLOW_RESUME_CWD
+        ? { runFile: REQFLOW_RESUME_RUN_FILE, cwd: REQFLOW_RESUME_CWD } : undefined);
+      if (!snapshot) throw new Error("本会话没有有效领取快照，请先调用 reqflow_read 或 /reqflow。");
       const { completeRun } = await import("./scripts/reqflow.mjs");
       // REQ-278：传入当前 Pi 会话 ID，ReqFlow 从本机会话记录读取领取后的实际用量。
-      return output(await completeRun(active.runFile, { items: params.items, sessionId: ctx?.sessionManager?.getSessionId?.() }, active.cwd));
+      return output(await completeRun(snapshot.runFile, { items: params.items, sessionId }, snapshot.cwd));
     },
   });
 }

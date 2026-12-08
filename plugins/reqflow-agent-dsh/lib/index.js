@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { main, matchProject, completeRun } from '../scripts/reqflow.mjs';
 
 const PLUGIN_NAME = 'reqflow-agent-dsh';
-const PLUGIN_VERSION = '0.1.6';
+const PLUGIN_VERSION = '0.1.7';
 const PLUGIN_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 const name = PLUGIN_NAME;
@@ -85,7 +85,7 @@ function projectLines(projects) {
   return (projects || []).map(project => `${project.name} [${project.id}] — ${project.dir || '未绑定目录'}`).join('\n');
 }
 
-async function readRequirements({ cwd, projectId, execute }) {
+async function readRequirements({ cwd, projectId, execute, sessionId }) {
   const list = await main(['projects', '--cwd', cwd]);
   if (!list.ok) return list;
   const id = projectId || list.matchedProjectId;
@@ -105,7 +105,9 @@ async function readRequirements({ cwd, projectId, execute }) {
   const match = await matchProject(list.projects, project.dir);
   if (match.project.id !== id) throw new Error('项目目录绑定不唯一，或发生变化，请先检查 ReqFlow 绑定。');
   const executionCwd = id === list.matchedProjectId ? cwd : project.dir;
-  const result = await main([execute ? 'read' : 'inspect', '--cwd', executionCwd]);
+  const args = [execute ? 'read' : 'inspect', '--cwd', executionCwd];
+  if (execute && sessionId && id === list.matchedProjectId) args.push('--session', sessionId);
+  const result = await main(args);
   if (!result.ok) return result;
   if (result.project.id !== id) throw new Error('读取过程中项目绑定变化，请重新选择。');
   return { ...result, executionCwd, dshCwd: cwd, instructions: RULES };
@@ -165,7 +167,7 @@ export function apply(ctx) {
       if (!exec.agent) throw new Error('reqflow_read 需要在所属 agent 会话中运行。');
       const cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal);
       try {
-        const result = await readRequirements({ cwd, projectId: args.projectId, execute: args.execute === true });
+        const result = await readRequirements({ cwd, projectId: args.projectId, execute: args.execute === true, sessionId: exec.agent.session.id });
         if (result.ok && args.execute === true && result.runFile) {
           active.set(exec.agent.session.id, { runFile: result.runFile, cwd: result.executionCwd });
         }
@@ -211,7 +213,10 @@ export function apply(ctx) {
     async execute(args, exec) {
       if (!exec.agent) throw new Error('reqflow_complete 需要在所属 agent 会话中运行。');
       if (!Array.isArray(args.items) || args.items.length === 0) throw new Error('报告需要非空 items 数组。');
-      const snapshot = active.get(exec.agent.session.id);
+      const sessionId = exec.agent.session.id;
+      const { REQFLOW_RESUME_SESSION, REQFLOW_RESUME_RUN_FILE, REQFLOW_RESUME_CWD } = process.env;
+      const snapshot = active.get(sessionId) ?? (sessionId === REQFLOW_RESUME_SESSION && REQFLOW_RESUME_RUN_FILE && REQFLOW_RESUME_CWD
+        ? { runFile: REQFLOW_RESUME_RUN_FILE, cwd: REQFLOW_RESUME_CWD } : undefined);
       if (!snapshot) throw new Error('本会话没有有效领取快照，请先调用 reqflow_read（execute=true）或 /reqflow。');
       // REQ-278：传入 DSH 会话 ID，ReqFlow 从本机压缩会话记录读取领取后的实际用量。
       return completeRun(snapshot.runFile, { items: args.items, sessionId: exec.agent.session.id }, snapshot.cwd);
@@ -241,7 +246,7 @@ export function apply(ctx) {
           };
         }
         const projectId = raw.length > 0 ? raw : undefined;
-        const result = await readRequirements({ cwd, projectId, execute: true });
+        const result = await readRequirements({ cwd, projectId, execute: true, sessionId: invocation.agent.session.id });
         if (!result.ok) {
           if (result.selectionRequired) return {
             kind: 'error',

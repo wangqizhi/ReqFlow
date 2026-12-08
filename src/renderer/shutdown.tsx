@@ -33,7 +33,7 @@ export function ShutdownDialog() {
       <div className="dialog-head"><div><h3 id="shutdown-title">{request.error ? '暂时无法关闭 ReqFlow' : publishing ? `有 ${request.publishes} 个项目正在发布` : `有 ${request.tasks} 条任务正在执行`}</h3>
         <p>{request.error ? '请处理后重试。' : publishing ? '请选择终止发布并关闭，或取消关闭以继续发布。' : '关闭 ReqFlow 会中断本窗口内的 Agent 终端。'}</p></div></div>
       {request.error && <p className="update-confirm-text" role="alert">{request.error}</p>}
-      {!!request.tasks && <p className="update-confirm-text">本窗口内的 Agent 终端会中断。执行中的任务与运行记录会保留，重新打开 ReqFlow 后，CLI 仍可使用原运行记录继续操作。</p>}
+      {!!request.tasks && <p className="update-confirm-text">执行中的任务和领取记录会保留。重新打开 ReqFlow 后，可在「执行中」点击「恢复」，继续已保存在本机的 Agent 会话。</p>}
       <div className="settings-actions update-confirm-actions">
         <button ref={cancel} type="button" className="btn" disabled={pending} onClick={() => setRequest(null)}>{request.error ? '知道了' : publishing ? '取消关闭' : '取消'}</button>
         {!request.error && <button type="button" className="btn primary" disabled={pending} onClick={async () => {

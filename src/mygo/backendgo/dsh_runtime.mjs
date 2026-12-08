@@ -55,10 +55,13 @@ export function apply(ctx) {
         }
         if (!agent) {
           const selection = ctx.get('agentDefaultModel').currentSelection();
-          handle = await agents.create({ sessionId: `session-${randomUUID()}`, meta: { cwd: process.cwd() },
+          const config = {
             agentOptions: { provider: selection.provider, model: selection.model },
             setup: agentCtx => { installModelSelection(agentCtx, { current: selection, assembled: undefined }); },
-          });
+          };
+          handle = request.resumeSessionId
+            ? await agents.resume({ resumeSessionId: request.resumeSessionId, ...config })
+            : await agents.create({ sessionId: `session-${randomUUID()}`, meta: { cwd: process.cwd() }, ...config });
           agent = handle.agent;
         }
         if (request.epoch !== cancelEpoch) return;

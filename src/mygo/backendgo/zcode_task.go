@@ -134,10 +134,15 @@ type zcodeTask struct {
 }
 
 func zcodeTaskArgs(prefix []string, root, file string) []string {
-	return append(append([]string{}, prefix...), "--prompt", "请读取 UTF-8 附件任务，使用 ReqFlow Agent 插件仅领取并执行文件列出的需求 ID，完成后回写待验证。", "--attach", file, "--cwd", root, "--mode", "build", "--disallowed-tools", "AskUserQuestion EnterPlanMode ExitPlanMode", "--output-format", "stream-json", "--no-color")
+	args := append(append([]string{}, prefix...), "--prompt", "请读取 UTF-8 附件任务，使用 ReqFlow Agent 插件仅领取并执行文件列出的需求 ID，完成后回写待验证。", "--attach", file)
+	return append(args, zcodeTaskOptions(root)...)
 }
 
-func startZCodeTask(root, prompt string) (agentPTY, error) {
+func zcodeTaskOptions(root string) []string {
+	return []string{"--cwd", root, "--mode", "build", "--disallowed-tools", "AskUserQuestion EnterPlanMode ExitPlanMode", "--output-format", "stream-json", "--no-color"}
+}
+
+func startZCodeTask(root, prompt string, recovery ...agentRecovery) (agentPTY, error) {
 	program, prefix, err := zcodeEntry()
 	if err != nil {
 		return nil, err
@@ -158,19 +163,27 @@ func startZCodeTask(root, prompt string) (agentPTY, error) {
 		return nil, probeErr
 	}
 	cancel()
-	file, err := os.CreateTemp("", "reqflow-zcode-*.txt")
-	if err != nil {
-		return nil, err
-	}
-	name := file.Name()
-	_, err = file.WriteString(prompt)
-	closeErr := file.Close()
-	if err != nil || closeErr != nil {
-		os.Remove(name)
-		return nil, errors.New("写入 ZCode 任务文件失败")
+	var name string
+	var args []string
+	if len(recovery) > 0 {
+		args = append(append([]string{}, prefix...), "--prompt", prompt, "--resume", recovery[0].session)
+		args = append(args, zcodeTaskOptions(root)...)
+	} else {
+		file, err := os.CreateTemp("", "reqflow-zcode-*.txt")
+		if err != nil {
+			return nil, err
+		}
+		name = file.Name()
+		_, err = file.WriteString(prompt)
+		closeErr := file.Close()
+		if err != nil || closeErr != nil {
+			_ = os.Remove(name)
+			return nil, errors.New("写入 ZCode 任务文件失败")
+		}
+		args = zcodeTaskArgs(prefix, root, name)
 	}
 	reader, writer := io.Pipe()
-	cmd := exec.Command(program, zcodeTaskArgs(prefix, root, name)...)
+	cmd := exec.Command(program, args...)
 	cmd.Dir = root
 	configureZCodeCommand(cmd, prefix)
 	aiHideCommand(cmd)

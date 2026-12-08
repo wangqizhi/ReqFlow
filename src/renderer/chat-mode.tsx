@@ -285,6 +285,8 @@ export interface ChatModeProps {
   onRevertItem(item: Item): void;
   onRevertItems(items: Item[]): void;
   onReleaseItems(items: Item[]): void;
+  onResumeItem?(item: Item): void;
+  resuming?: boolean;
   onVerifyPass(item: Item): void;
   onVerifyFail(item: Item): void;
   onReopenArchived(item: Item): void;
@@ -446,7 +448,7 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
 function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
   onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onNewItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
-  onRevertItem, onRevertItems, onReleaseItems, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
+  onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
   publishScript, versionFileChanged, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
   onDetectPublishScript, onExecutePublish, onStopPublish,
   terminalSlot, terminalView, onSelectTerminalView, terminalPanelOpen, notify
@@ -2636,6 +2638,8 @@ function ChatModeSession({
           onRevertItem={onRevertItem}
           onRevertItems={onRevertItems}
           onReleaseItems={onReleaseItems}
+          onResumeItem={onResumeItem}
+          resuming={resuming}
           onVerifyPass={onVerifyPass}
           onVerifyFail={onVerifyFail}
           onReopenArchived={onReopenArchived}

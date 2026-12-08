@@ -19,6 +19,97 @@ func runInteractiveAgentTerminal(t *testing.T, agent string, wantArgs []string, 
 	runInteractiveAgentTerminalWithLaunch(t, agent, wantArgs, batch, nil)
 }
 
+func TestAgentResumeKeepsOriginalClaimAcrossRestart(t *testing.T) {
+	root, data, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	script := `[Console]::WriteLine(($args[0..4] -join '|')+'|'+$env:REQFLOW_RESUME_SESSION)
+[Console]::WriteLine('snapshot:'+$env:REQFLOW_RESUME_RUN_FILE)
+[void](Read-Host 'exit')
+exit 1`
+	if err := os.WriteFile(filepath.Join(bin, "codex.ps1"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("REQFLOW_PLUGIN_CONFIG", filepath.Join(data, "config.json"))
+	b := NewBackend(data, root, "test")
+	state := coreTestGet(t, b.Workspace)
+	pid := coreString(coreMap(coreList(coreMap(state["state"])["projects"])[0])["id"])
+	mutate := func(action map[string]any) map[string]any {
+		t.Helper()
+		action["project"] = pid
+		result, err := b.Workspace.Mutate(action, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return coreFind(coreList(coreMap(result["state"])["projects"]), pid)
+	}
+	mutate(map[string]any{"op": "projectDir", "dir": root})
+	p := mutate(map[string]any{"op": "item", "body": "resume fixture"})
+	iid := coreString(coreMap(coreList(p["items"])[0])["id"])
+	p = mutate(map[string]any{"op": "generate", "ids": []any{iid}})
+	batch := ScheduledBatch(p, coreFind(coreList(p["items"]), iid))
+	claim, session := coreUUID(), coreUUID()
+	t.Setenv("CODEX_THREAD_ID", session)
+	_, err := coreCLIDispatch(b.Workspace, "execution claim", map[string]any{
+		"project": pid, "client": "codex", "run": claim, "claims": coreJSON([]any{map[string]any{"id": iid, "version": 1, "batchId": batch["id"], "hash": batch["hash"]}}),
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(data, "runs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(data, "runs", claim+".json")
+	if err := desktopAtomicJSON(snapshot, map[string]any{"id": claim, "projectId": pid, "claimed": true, "cwd": root, "dataFile": b.Workspace.DataFile()}); err != nil {
+		t.Fatal(err)
+	}
+	b.BeginShutdown()
+	b = NewBackend(data, root, "test")
+	started := desktopTestCall(t, b, "agent:resume", pid, iid, claim)
+	terminal := coreString(started["runId"])
+	if started["preserveClaim"] != true || terminal == "" {
+		t.Fatal(started)
+	}
+	t.Cleanup(b.agentRuns[terminal].close)
+	if again := desktopTestCall(t, b, "agent:resume", pid, iid, claim); again["runId"] != terminal {
+		t.Fatal("second click started a duplicate", again)
+	}
+	if _, err := NewBackend(data, root, "test").desktopAgent("agent:resume", []any{pid, iid, claim}); err == nil || !strings.Contains(err.Error(), "另一个 ReqFlow") {
+		t.Fatal("parallel restoration accepted", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var output string
+	for time.Now().Before(deadline) {
+		r := desktopTestCall(t, b, "agent:read", terminal, 0)
+		raw, _ := base64.StdEncoding.DecodeString(coreString(r["data"]))
+		output = string(raw)
+		if strings.Contains(output, "snapshot:") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(output, "resume|--no-alt-screen|--sandbox|danger-full-access|"+session+"|"+session) || !strings.Contains(output, "snapshot:"+snapshot) {
+		t.Fatal("original session or snapshot not used", output)
+	}
+	desktopTestCall(t, b, "agent:write", terminal, "exit\r")
+	deadline = time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if desktopTestCall(t, b, "agent:status", terminal)["done"] == true {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if desktopTestCall(t, b, "agent:status", terminal)["done"] != true {
+		t.Fatal("failed resume did not exit")
+	}
+	p = mutate(map[string]any{"op": "complete", "id": iid, "run": claim, "batch": batch["id"], "version": 1, "summary": "continued original work"})
+	if item := coreFind(coreList(p["items"]), iid); item["status"] != "pending_verification" || coreMap(item["aiExecution"])["sessionId"] != session {
+		t.Fatal("original execution not completed", item)
+	}
+	if _, err := b.desktopAgent("agent:resume", []any{pid, iid, claim}); err == nil {
+		t.Fatal("completed execution was launched again")
+	}
+}
+
 // launch 为写入 agent-launch.json 的模型与思考等级，nil 表示全部遵从 CLI 配置。
 func runInteractiveAgentTerminalWithLaunch(t *testing.T, agent string, wantArgs []string, batch bool, launch any) {
 	root, bin := t.TempDir(), t.TempDir()

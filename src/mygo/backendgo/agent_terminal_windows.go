@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 
 	"encoding/binary"
 	"github.com/UserExistsError/conpty"
@@ -54,7 +55,7 @@ func containAgentProcess(cmd *exec.Cmd) (func(), error) {
 	return cleanup, nil
 }
 
-func startAgentPTY(root, agent, prompt string, options agentLaunchOptions) (agentPTY, error) {
+func startAgentPTY(root, agent, prompt string, options agentLaunchOptions, recovery ...agentRecovery) (agentPTY, error) {
 	// An encoded script passes the prompt as data, including quotes/newlines, and
 	// invokes npm's .ps1 shim without interpolating any requirement into code.
 	// Codex starts with danger-full-access so the assigned session keeps full
@@ -76,6 +77,18 @@ func startAgentPTY(root, agent, prompt string, options agentLaunchOptions) (agen
 		"claude-code": "& claude --dangerously-skip-permissions $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
 		"agy":         "& agy --dangerously-skip-permissions --sandbox=false --mode=accept-edits --settings '{\\\"allowNonWorkspaceAccess\\\":true}' --prompt-interactive @o $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
 	}
+	name := ""
+	prefix := ""
+	if len(recovery) > 0 {
+		r := recovery[0]
+		invocations = map[string]string{
+			"codex":       "& codex resume --no-alt-screen --sandbox danger-full-access @o $s $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+			"pi":          "$a=@('--approve'); try { if ((& pi --help 2>&1 | Out-String) -match '--tui-mode') { $a=@('--tui-mode','regular')+$a } } catch {}; & pi @a --session $s -- $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+			"claude-code": "& claude --dangerously-skip-permissions --resume $s $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+			"agy":         "& agy --dangerously-skip-permissions --sandbox=false --mode=accept-edits --settings '{\\\"allowNonWorkspaceAccess\\\":true}' --conversation $s --prompt-interactive @o $p; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+		}
+		prefix = "$s=" + agentPSLiteral(r.session) + "; $env:REQFLOW_RESUME_SESSION=$s; $env:REQFLOW_RESUME_RUN_FILE=" + agentPSLiteral(r.runFile) + "; $env:REQFLOW_RESUME_CWD=" + agentPSLiteral(r.cwd) + "; "
+	}
 	invocation, ok := invocations[agent]
 	if !ok {
 		return nil, errors.New("不支持的交互 Agent：" + agent)
@@ -84,26 +97,29 @@ func startAgentPTY(root, agent, prompt string, options agentLaunchOptions) (agen
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.CreateTemp("", "reqflow-agent-*.txt")
-	if err != nil {
-		return nil, err
+	if len(recovery) == 0 {
+		file, err := os.CreateTemp("", "reqflow-agent-*.txt")
+		if err != nil {
+			return nil, err
+		}
+		name = file.Name()
+		_, err = file.WriteString(prompt)
+		closeErr := file.Close()
+		if err = errors.Join(err, closeErr); err != nil {
+			_ = os.Remove(name)
+			return nil, err
+		}
+		// Keep arbitrarily long requirement text out of the Windows command line.
+		prompt = "请读取 UTF-8 任务文件，使用 ReqFlow Agent 按文件列出的需求 ID 限定领取范围，并执行本次成功领取的全部需求。完成后逐条回写待验证。任务文件：" + name
 	}
-	name := file.Name()
-	if _, err = file.WriteString(prompt); err != nil {
-		file.Close()
-		os.Remove(name)
-		return nil, err
-	}
-	file.Close()
-	// Keep arbitrarily long requirement text out of the Windows command line.
-	encodedPrompt := base64.StdEncoding.EncodeToString([]byte("请读取 UTF-8 任务文件，使用 ReqFlow Agent 按文件列出的需求 ID 限定领取范围，并执行本次成功领取的全部需求。完成后逐条回写待验证。任务文件：" + name))
+	encodedPrompt := base64.StdEncoding.EncodeToString([]byte(prompt))
 	// 模型与思考等级已通过白名单校验，仍按 PowerShell 字面量写入，不拼接进命令行。
 	launch := agentLaunchArgs(agent, options)
 	quoted := make([]string, len(launch))
 	for i, arg := range launch {
-		quoted[i] = "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+		quoted[i] = agentPSLiteral(arg)
 	}
-	script := "$ErrorActionPreference='Stop'; $o=@(" + strings.Join(quoted, ",") + "); $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encodedPrompt + "')); " + invocation
+	script := "$ErrorActionPreference='Stop'; " + prefix + "$o=@(" + strings.Join(quoted, ",") + "); $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encodedPrompt + "')); " + invocation
 	units := utf16.Encode([]rune(script))
 	raw := make([]byte, len(units)*2)
 	for i, u := range units {
@@ -111,11 +127,36 @@ func startAgentPTY(root, agent, prompt string, options agentLaunchOptions) (agen
 	}
 	command := syscall.EscapeArg(program) + " -NoLogo -NoProfile -ExecutionPolicy Bypass -EncodedCommand " + base64.StdEncoding.EncodeToString(raw)
 	pty, err := conpty.Start(command, conpty.ConPtyWorkDir(root), conpty.ConPtyDimensions(100, 24))
+	if name == "" {
+		return pty, err
+	}
 	if err != nil {
-		os.Remove(name)
+		_ = os.Remove(name)
 		return nil, err
 	}
 	return &agentPromptPTY{agentPTY: pty, file: name}, nil
+}
+
+func agentPSLiteral(text string) string { return "'" + strings.ReplaceAll(text, "'", "''") + "'" }
+
+func lockAgentRecovery(dataDir, client, session string) (func(), error) {
+	dir := filepath.Join(dataDir, "agent-recovery")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(filepath.Join(dir, client+"-"+session+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	var offset windows.Overlapped
+	if err := windows.LockFileEx(windows.Handle(file.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &offset); err != nil {
+		_ = file.Close()
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return nil, errors.New("此 Agent 会话已在另一个 ReqFlow 窗口恢复")
+		}
+		return nil, err
+	}
+	return func() { _ = file.Close() }, nil
 }
 
 type agentPromptPTY struct {

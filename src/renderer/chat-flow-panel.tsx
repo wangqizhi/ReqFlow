@@ -4,7 +4,7 @@ import {
   type Item, type Project
 } from '../core/domain';
 import { localDate } from '../core/dates';
-import { executionDuration, itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
+import { canResumeAgent, executionDuration, itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
 import { agentName } from './assignment';
 import { Check, ChevronDown, Copy, Layers, Pencil, Play, RefreshCw, Rocket, Search, Terminal, X } from './icons';
 
@@ -37,6 +37,8 @@ export interface ChatFlowPanelProps {
   onRevertItem(item: Item): void;
   onRevertItems(items: Item[]): void;
   onReleaseItems(items: Item[]): void;
+  onResumeItem?(item: Item): void;
+  resuming?: boolean;
   onVerifyPass(item: Item): void;
   onVerifyFail(item: Item): void;
   onReopenArchived(item: Item): void;
@@ -81,7 +83,7 @@ export function defaultOpenStage(project: Project, agentSession?: AgentSession):
 export function ChatFlowPanel({
   project, agentSession, busy, highlightItemId, onClearHighlight,
   onOpenProjectSettings, onOpenDetail, onOpenEditModal, onScheduleItems,
-  onSubmitVerify, onRevertItem, onRevertItems, onReleaseItems, onVerifyPass, onVerifyFail, onReopenArchived,
+  onSubmitVerify, onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyPass, onVerifyFail, onReopenArchived,
   onCopyPrompt, onOpenAssign, publishScript, versionFileChanged, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
   const [query, setQuery] = useState('');
@@ -503,7 +505,7 @@ export function ChatFlowPanel({
                               <code>{item.number}</code>
                               <span className={`badge ${item.type}`}>{TYPE_LABELS[item.type] || item.type}</span>
                               <span className="priority">{item.priority}</span>
-                              {isExec && <span className="status executing">执行中</span>}
+                              {isExec && <span className="status executing">执行中{elapsed && <span className="chat-flow-exec-elapsed">{elapsed}</span>}</span>}
                               {item.deferred && !item.archived && <span className="badge improvement">延迟</span>}
                               {key === 'archived' && archivedDate(item) && (
                                 <span className="chat-flow-date">{archivedDate(item)}</span>
@@ -524,7 +526,7 @@ export function ChatFlowPanel({
                               <p className="chat-flow-failure">未通过：{failures[0].note}</p>
                             )}
 
-                            <div className="chat-flow-card-actions">
+                            <div className={'chat-flow-card-actions' + (key === 'schedule' && isExec ? ' is-executing' : '')}>
                               {key === 'pool' && (
                                 <button
                                   type="button"
@@ -559,9 +561,9 @@ export function ChatFlowPanel({
                                 <>
                                   <span className="chat-flow-exec-note" title={execAgentLabel}>
                                     <RefreshCw size={11} className="terminal-loading-spinner" />
-                                    {execAgentLabel}
+                                    <span>{execAgentLabel}</span>
                                   </span>
-                                  {elapsed && <span className="chat-flow-exec-elapsed">已执行 {elapsed}</span>}
+                                  {onResumeItem && canResumeAgent(item, agentSession, project) && <button type="button" className="btn sm" disabled={busy || resuming} onClick={() => onResumeItem(item)}>恢复</button>}
                                   <button type="button" className="btn sm" disabled={busy} onClick={() => onReleaseItems([item])}>
                                     释放任务
                                   </button>

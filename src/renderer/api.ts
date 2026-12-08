@@ -105,13 +105,15 @@ export type AgentLaunchOptions = Record<string, { model?: string; effort?: strin
 export type AgentLaunchPatch = { agent: string; model: string; effort: string };
 type AgentLaunchResult = { ok: true; options: AgentLaunchOptions } | { ok: false; error: string };
 type AgentModelsResult = { ok: true; models: AICLIModel[]; note: string } | { ok: false; error: string };
+type AgentStartResult = { ok: boolean; runId?: string; agent?: string; items?: string[]; assignments?: Record<string, AgentAssignment>; preserveClaim?: boolean; error?: string };
 export type PublishSession = { running: boolean; step: string; startedAt: number; endedAt?: number; revision: number; result: { ok: boolean; output: string; error?: string } | null };
 export type TerminalSession = Omit<PublishSession, 'result'> & { project: string; projectId?: string; idle?: boolean; result: { ok: boolean; error?: string } | null };
 export type TerminalPeer = { runId: string; agent?: string };
 export interface ReqFlowBridge {
   dismissAgent?(runId: string): Promise<{ ok: boolean; error?: string }>;
   startShell?(project: string): Promise<{ ok: boolean; runId?: string; error?: string }>;
-  startAgent?(project: string, agent: string, ids: string[]): Promise<{ ok: boolean; runId?: string; agent?: string; items?: string[]; assignments?: Record<string, AgentAssignment>; error?: string }>;
+  startAgent?(project: string, agent: string, ids: string[]): Promise<AgentStartResult>;
+  resumeAgent?(project: string, item: string, run: string): Promise<AgentStartResult>;
   readAgent?(runId: string, offset: number, maxBytes?: number): Promise<{ ok: boolean; data?: string; offset?: number; done?: boolean; truncated?: boolean; idleMs?: number; error?: string }>;
   /** 终端收起后轮询会话状态（是否仍在运行、距上次输出的毫秒数），不需要传输终端内容。 */
   agentStatus?(runId: string): Promise<{ ok: boolean; done?: boolean; closed?: boolean; idleMs?: number; error?: string }>;
