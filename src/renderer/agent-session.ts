@@ -12,6 +12,13 @@ export type AgentSession = {
   done?: boolean;
 };
 
+export function executionDuration(start: string, end = Date.now()) {
+  const seconds = Math.max(0, Math.floor((end - Date.parse(start)) / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+  return `${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds % 3600 / 60)} 分`;
+}
+
 function matchesAssignment(item: Item, session: AgentSession, project?: Project) {
   const assignment = session.assignments[item.id];
   if (!assignment || item.archived || assignment.version !== item.version) return false;

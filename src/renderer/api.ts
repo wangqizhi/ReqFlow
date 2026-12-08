@@ -195,6 +195,7 @@ export interface ReqFlowBridge {
   openVerifySource?(source: { kind: 'exe' | 'url'; value: string }): Promise<{ ok: boolean; error?: string }>;
   /** 发布脚本（REQ-070）：检测项目目录内的 publish 脚本（返回相对路径，空串表示没有）；执行发布并返回输出。仅桌面版提供。 */
   detectPublish?(root: string): Promise<{ ok: boolean; script?: string; error?: string }>;
+  getPublishVersionStatus?(root: string, source: string, checkGit: boolean): Promise<{ ok: true; fingerprint: string; gitBaseline?: string } | { ok: false; error: string }>;
   runPublish?(root: string, rel: string, terminalRunId?: string, project?: string, items?: { id: string; version: number }[]): Promise<{ ok: boolean; output?: string; error?: string; warning?: string }>;
   preparePublish?(root: string, rel: string, runId: string): Promise<{ ok: boolean; error?: string }>;
   stopPublish?(runId: string): Promise<{ ok: boolean; error?: string }>;

@@ -291,6 +291,7 @@ export interface ChatModeProps {
   onCopyPrompt(items: Item[]): void;
   onOpenAssign(items: Item[]): void;
   publishScript?: string;
+  versionFileChanged?: boolean;
   publishing?: boolean;
   publishStopping?: boolean;
   publishCanStop?: boolean;
@@ -446,7 +447,7 @@ function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
   onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onNewItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
   onRevertItem, onRevertItems, onReleaseItems, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
-  publishScript, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
+  publishScript, versionFileChanged, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
   onDetectPublishScript, onExecutePublish, onStopPublish,
   terminalSlot, terminalView, onSelectTerminalView, terminalPanelOpen, notify
 }: ChatModeProps) {
@@ -2641,6 +2642,7 @@ function ChatModeSession({
           onCopyPrompt={onCopyPrompt}
           onOpenAssign={onOpenAssign}
           publishScript={publishScript}
+          versionFileChanged={versionFileChanged}
           publishing={publishing}
           publishStopping={publishStopping}
           onPublish={onPublish}

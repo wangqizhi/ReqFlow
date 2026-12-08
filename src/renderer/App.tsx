@@ -9,7 +9,7 @@ import {
   scheduledBatch, activeAIExecution, type Attachment, type CustomPromptTemplate, type Item, type Project, type Workspace
 } from '../core/domain';
 import { bridge, type PublishSession, type ServerAgentEntry } from './api';
-import { publishProject } from './publish';
+import { getPublishVersionBaseline, publishProject, publishVersionKey, savePublishVersionBaseline } from './publish';
 import { AgentTerminal, PublishTerminal, useTerminalSetting, agentNeedsInput } from './publish-terminal';
 import {
   Check, ChevronDown, Download, FileText, Folder, FolderOpen, HelpCircle, History,
@@ -40,7 +40,7 @@ import { StatsPanel } from './stats-panel';
 import { createTaskCompletionAlertState, detectNewAgentCompletions } from './task-completion-alert';
 import { localDate, matchesSchedule } from '../core/dates';
 import { AIConsole, aiConsole, useAIConsole } from './ai-console';
-import { continuePrompt, itemExecuting, sessionOwnsItem, stalledSessionItems, type AgentSession } from './agent-session';
+import { continuePrompt, executionDuration, itemExecuting, sessionOwnsItem, stalledSessionItems, type AgentSession } from './agent-session';
 import { matchesShortcut, useShortcutSettings } from './shortcuts';
 
 const labels: Record<string, string> = {
@@ -52,15 +52,12 @@ const phases: [string, string][] = [
   ['pending_verification', '待验证'], ['archived', '归档']
 ];
 const clientLabels = { codex: 'Codex', zcode: 'ZCode', pi: 'Pi', 'claude-code': 'Claude Code', dsh: 'DeepSeek Harness', opencode: 'OpenCode', antigravity: 'Antigravity', agy: 'Antigravity (agy)' };
-function executionDuration(start: string, end = Date.now()) {
-  const seconds = Math.max(0, Math.floor((end - Date.parse(start)) / 1000));
-  return seconds < 60 ? seconds + ' 秒' : seconds < 3600 ? Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒' : Math.floor(seconds / 3600) + ' 小时 ' + Math.floor(seconds % 3600 / 60) + ' 分';
-}
 const TERMINAL_CLIS = [['codex', 'Codex'], ['claude-code', 'Claude Code'], ['pi', 'pi'], ['agy', 'Antigravity (agy)']] as const;
 const emptyForm = { title: '', body: '', criteria: '', type: 'feature', priority: 'P1', executor: 'ai' };
 // 上次使用的项目（REQ-029）：启动时恢复；项目切换即记录，关闭程序时最近一次选择已保存
 const LAST_PROJECT_KEY = 'reqflow-last-project';
 const SIDEBAR_VIEW_KEY = 'reqflow-sidebar-project-view';
+const CHAT_MODE_KEY = 'reqflow-chat-mode';
 // REQ-334：最近项目只按「新建需求」与「完成验证」排序，点击切换项目不再改变顺序
 const RECENT_EVENTS = new Set(['创建', '验证通过', '验证失败']);
 type ProjectCommand = 'cli' | 'run' | 'publish';
@@ -168,11 +165,17 @@ export default function App() {
   const [modsUpdates, setModsUpdates] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
-  const [mode, setMode] = useState<'FLOW' | 'CHAT' | 'CONTENT' | 'SETTINGS' | 'STATS' | 'EXECUTING'>('FLOW');
-  const mainModeRef = useRef<'FLOW' | 'CHAT'>('FLOW');
-  useEffect(() => {
-    if (mode === 'FLOW' || mode === 'CHAT') mainModeRef.current = mode;
-  }, [mode]);
+  const [mode, setMode] = useState<'FLOW' | 'CHAT' | 'CONTENT' | 'SETTINGS' | 'STATS' | 'EXECUTING'>(() => {
+    try { return localStorage.getItem(CHAT_MODE_KEY) === 'true' ? 'CHAT' : 'FLOW'; } catch { return 'FLOW'; }
+  });
+  const mainModeRef = useRef<'FLOW' | 'CHAT'>(mode === 'CHAT' ? 'CHAT' : 'FLOW');
+  function toggleChatMode() {
+    const next = mode === 'CHAT' ? 'FLOW' : 'CHAT';
+    mainModeRef.current = next;
+    setNewMenu(false);
+    setMode(next);
+    try { localStorage.setItem(CHAT_MODE_KEY, String(next === 'CHAT')); } catch { /* 保留当前会话的选择 */ }
+  }
   const [deleting, setDeleting] = useState<Project | null>(null);
   const [projectMenu, setProjectMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [projectCommand, setProjectCommand] = useState<{ id: string; action: ProjectCommand } | null>(null);
@@ -240,6 +243,7 @@ export default function App() {
   const [aiPoolTarget, setAIPoolTarget] = useState<string>();
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
   const [publishScript, setPublishScript] = useState(''); // 发布脚本相对路径（REQ-070），空串表示未检测到
+  const [changedPublishVersionKey, setChangedPublishVersionKey] = useState('');
   const publishDetectKeyRef = useRef('');
   const [contextWizard, setContextWizard] = useState(false);
   const [contextFeature, setContextFeature] = useState('');
@@ -273,6 +277,9 @@ export default function App() {
   })), [data]);
   const terminalEnabled = terminalSettingEnabled || !!agentSessions[p?.id || ''];
   const publishing = !!publishStates[p?.id || '']?.running;
+  const publishVersionSource = p?.versionFile || 'VERSION';
+  const currentPublishVersionKey = p ? publishVersionKey(p) : '';
+  const versionFileChanged = !!changedPublishVersionKey && changedPublishVersionKey === currentPublishVersionKey;
   const publishStep = publishStates[p?.id || '']?.step || '';
   const publishResult = publishStates[p?.id || '']?.resultDismissed ? null : publishStates[p?.id || '']?.result || null;
   const terminalSession = publishStates[p?.id || ''];
@@ -401,7 +408,7 @@ export default function App() {
   }
 
   function switchProject(id: string) {
-    setMode(current => current === 'CHAT' ? 'CHAT' : 'FLOW');
+    setMode(mainModeRef.current);
     setAssignModal(null);
     setProjectMenu(null);
     setNewMenu(false);
@@ -662,6 +669,35 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p?.id, p?.dir, p?.publishScript, browserOpen]);
 
+  useEffect(() => {
+    const dir = p?.dir;
+    const loadVersion = bridge.getPublishVersionStatus;
+    if (mode !== 'CHAT' || publishing || !dir || isSSH(dir) || !loadVersion) return;
+    let cancelled = false;
+    let checking = false;
+    const checkVersion = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const baseline = getPublishVersionBaseline(currentPublishVersionKey);
+        const result = await loadVersion(dir, publishVersionSource, baseline === undefined);
+        if (cancelled || !result.ok) return;
+        const knownVersion = baseline ?? result.gitBaseline ?? result.fingerprint;
+        if (baseline === undefined) savePublishVersionBaseline(currentPublishVersionKey, knownVersion);
+        setChangedPublishVersionKey(knownVersion !== result.fingerprint ? currentPublishVersionKey : '');
+      } catch { /* 下一次轮询重试 */ }
+      finally { checking = false; }
+    };
+    void checkVersion();
+    const timer = window.setInterval(checkVersion, 10000);
+    window.addEventListener('focus', checkVersion);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkVersion);
+    };
+  }, [mode, publishing, p?.dir, publishVersionSource, currentPublishVersionKey]);
+
   // REQ-070：Esc 关闭发布输出弹窗
   useEffect(() => {
     if (!publishResult || (terminalEnabled && terminalSession?.terminalRunId)) return;
@@ -827,6 +863,14 @@ export default function App() {
       }, terminalRunId);
       finalResult = { ok: !!r.ok, output: r.output || '', error: r.error };
       update({ result: finalResult });
+      if (r.ok) {
+        const snapshot = await bridge.getPublishVersionStatus?.(project.dir, project.versionFile || 'VERSION', false).catch(() => undefined);
+        if (snapshot?.ok) {
+          const key = publishVersionKey(project);
+          savePublishVersionBaseline(key, snapshot.fingerprint);
+          setChangedPublishVersionKey(current => current === key ? '' : current);
+        }
+      }
       if (r.warning) notify(r.warning, 'err');
       // REQ-110：整个发布流程结束时上报，窗口不在最前端时由主进程弹系统通知
       void bridge.publishNotice?.({ ok: !!r.ok, project: project.name, detail: r.ok ? '发布脚本已执行完毕，产物位置见应用内发布输出。' : r.error || '发布脚本执行失败' });
@@ -980,10 +1024,14 @@ export default function App() {
     && [i.title, i.number, i.body].join(' ').toLowerCase().includes(query.toLowerCase())), [allInProgress, scheduleMode, scheduleDate, typeFilter, query]);
   useEffect(() => {
     if (!executingItems.length) setTab(current => current === 'executing' ? 'generate' : current);
-    if (!globalExecuting.length) return;
+  }, [executingItems.length, tab]);
+  const showExecutionClock = (mode === 'FLOW' || mode === 'EXECUTING') && globalExecuting.length > 0;
+  useEffect(() => {
+    if (!showExecutionClock) return;
+    setExecutionClock(Date.now());
     const timer = window.setInterval(() => setExecutionClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [executingItems.length, globalExecuting.length, tab]);
+  }, [showExecutionClock]);
   // REQ-394：存在执行中任务时加快后台轮询，确保应用最小化时任务完成后及时闪烁任务栏图标
   useEffect(() => {
     if (!globalExecuting.length) return;
@@ -1645,7 +1693,7 @@ export default function App() {
       return;
     }
     if (publishScript && p?.dir) {
-      if (pendingVerifyItems.length) setPublishConfirm(true);
+      if (pendingVerifyItems.length || versionFileChanged) setPublishConfirm(true);
       return;
     }
     openProjectGuide('run');
@@ -1785,7 +1833,7 @@ export default function App() {
         </> : mode === 'CONTENT' ? <>
           <div className="side-label">上下文管理</div>
           <nav className="side-projects side-menu" aria-label="上下文管理功能菜单">
-            <button className="side-project" onClick={() => setMode('FLOW')}><FolderOpen size={16} /><span className="project-name">返回项目菜单</span></button>
+            <button className="side-project" onClick={() => setMode(mainModeRef.current)}><FolderOpen size={16} /><span className="project-name">返回项目菜单</span></button>
             <div className="side-project active" aria-current="page"><FileText size={16} /><span className="project-name">上下文 · 提示词</span></div>
           </nav>
         </> : <>
@@ -1860,7 +1908,7 @@ export default function App() {
               aria-pressed={mode === 'CHAT'}
               aria-label={mode === 'CHAT' ? '切回标准工作台模式' : '切换为聊天模式'}
               title={mode === 'CHAT' ? '切回标准工作台模式' : '切换为三屏聊天模式（菜单 / 聊天 / Flow 流程）'}
-              onClick={() => { setNewMenu(false); setMode(current => current === 'CHAT' ? 'FLOW' : 'CHAT'); }}
+              onClick={toggleChatMode}
             >
               <MessageSquare size={14} />
               <span>{mode === 'CHAT' ? '退出聊天' : '聊天模式'}</span>
@@ -1938,6 +1986,7 @@ export default function App() {
               setAssignModal({ project: p.id, items, selectedIds: items.map(i => i.id) });
             }}
             publishScript={publishScript}
+            versionFileChanged={versionFileChanged}
             publishing={publishing}
             publishStopping={!!terminalSession?.stopping}
             publishCanStop={!!terminalSession?.canStop}
@@ -2469,22 +2518,22 @@ export default function App() {
           </div>
         );
       })()}
-      {publishConfirm && pendingVerifyItems.length > 0 && (
-        <div className="overlay" role="dialog" aria-modal="true" aria-label="还有未验证的功能"
+      {publishConfirm && (pendingVerifyItems.length > 0 || versionFileChanged) && (
+        <div className="overlay" role="dialog" aria-modal="true" aria-label={pendingVerifyItems.length ? '还有未验证的功能' : '确认发布'}
           onClick={(e) => { if (!publishing && e.target === e.currentTarget) setPublishConfirm(false); }}>
           <div className="dialog">
             <div className="dialog-head">
               <div>
-                <h3>{pendingVerifyPublished ? '确认重新发布' : '还有未验证的功能'}</h3>
-                <p>{pendingVerifyPublished ? `当前项目有 ${pendingVerifyItems.length} 条待验证需求均已发布成功，确认是否重新发布。` : `当前项目有 ${pendingVerifyItems.length} 条需求处于待验证，发布前建议先完成验证。`}</p>
+                <h3>{pendingVerifyPublished ? '确认重新发布' : pendingVerifyItems.length ? '还有未验证的功能' : '确认发布'}</h3>
+                <p>{pendingVerifyPublished ? `当前项目有 ${pendingVerifyItems.length} 条待验证需求均已发布成功，确认是否重新发布。` : pendingVerifyItems.length ? `当前项目有 ${pendingVerifyItems.length} 条需求处于待验证，发布前建议先完成验证。` : `检测到版本文件 ${publishVersionSource} 有变化。确认后将执行项目发布脚本。`}</p>
               </div>
               <button className="icon-btn" aria-label="关闭确认框" onClick={() => setPublishConfirm(false)}><X size={18} /></button>
             </div>
-            <p className="detail-body">{pendingVerifyItems.map((i) => (i.title ? `${i.number} · ${i.title}` : i.number)).join('、')}</p>
+            {pendingVerifyItems.length > 0 && <p className="detail-body">{pendingVerifyItems.map((i) => (i.title ? `${i.number} · ${i.title}` : i.number)).join('、')}</p>}
             <div className="settings-actions">
               <button className="btn" onClick={() => setPublishConfirm(false)}>取消</button>
-              <button className="btn" disabled={publishing} onClick={() => void runPublish()}>{pendingVerifyPublished ? '重新发布' : '仍要发布'}</button>
-              <button className="btn primary" onClick={() => { setPublishConfirm(false); if (mode !== 'CHAT') changeTab('pending_verification'); }}>去验证</button>
+              <button className={pendingVerifyItems.length ? 'btn' : 'btn primary'} disabled={publishing} onClick={() => void runPublish()}>{pendingVerifyPublished ? '重新发布' : pendingVerifyItems.length ? '仍要发布' : '发布'}</button>
+              {pendingVerifyItems.length > 0 && <button className="btn primary" onClick={() => { setPublishConfirm(false); if (mode !== 'CHAT') changeTab('pending_verification'); }}>去验证</button>}
             </div>
           </div>
         </div>

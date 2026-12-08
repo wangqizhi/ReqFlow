@@ -1,12 +1,68 @@
 package backendgo
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestPublishVersionStatus(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git is unavailable")
+	}
+	root := t.TempDir()
+	ctx := context.Background()
+	git := func(args ...string) {
+		t.Helper()
+		if _, err := desktopGitRun(ctx, args, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := NewBackend(t.TempDir(), t.TempDir(), "99.0.0")
+	status := func(checkGit bool) map[string]any {
+		t.Helper()
+		return desktopTestCall(t, b, "publish:version-status", root, "release.json#components.frontend", checkGit)
+	}
+	git("init")
+	write("release.json", `{"components":{"frontend":"1.0.0"}}`)
+	initial := status(true)
+	if initial["gitBaseline"] != "" || initial["fingerprint"] == "" {
+		t.Fatalf("untracked version file: %v", initial)
+	}
+	git("add", "release.json")
+	git("-c", "user.name=ReqFlow Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "Initial release")
+	git("branch", "release-baseline")
+	git("branch", "--set-upstream-to=release-baseline")
+	write("README.md", "An unrelated change")
+	clean := status(true)
+	if clean["gitBaseline"] != nil || clean["fingerprint"] != initial["fingerprint"] {
+		t.Fatalf("unrelated worktree change: %v", clean)
+	}
+	write("release.json", `{"components":{"frontend":"1.0.1"}}`)
+	changed := status(true)
+	if changed["gitBaseline"] != clean["fingerprint"] || changed["fingerprint"] == clean["fingerprint"] {
+		t.Fatalf("changed version file: %v", changed)
+	}
+	if current := status(false); current["gitBaseline"] != nil || current["fingerprint"] != changed["fingerprint"] {
+		t.Fatalf("fingerprint without Git: %v", current)
+	}
+	git("add", "release.json")
+	git("-c", "user.name=ReqFlow Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "External version change")
+	committed := status(true)
+	if committed["gitBaseline"] != clean["fingerprint"] || committed["fingerprint"] != changed["fingerprint"] {
+		t.Fatalf("version file changed in local commit: %v", committed)
+	}
+}
 
 func TestReadProjectVersions(t *testing.T) {
 	root := t.TempDir()

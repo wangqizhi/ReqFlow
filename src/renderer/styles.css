@@ -2532,7 +2532,10 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 
 /* REQ-359：需求池批量排期工具条 */
 .chat-flow-batch-bar { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.chat-flow-release-bar { justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.chat-flow-release-bar { gap: 10px; }
+.chat-flow-bulk-action { margin-left: auto; gap: 0; }
+.chat-flow-selection-count { min-width: 4.5ch; text-align: left; font-variant-numeric: tabular-nums; white-space: pre; }
+.chat-flow-release-bar [hidden] { display: inline-flex; visibility: hidden; }
 .chat-flow-select-all {
   display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); cursor: pointer; white-space: nowrap;
 }
@@ -2584,6 +2587,7 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 11.5px; color: var(--accent-dark);
 }
+.chat-flow-exec-elapsed { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chat-flow-more { width: 100%; justify-content: center; }
 
 /* REQ-360：对话内需求池调整卡片与需求状态胶囊 */

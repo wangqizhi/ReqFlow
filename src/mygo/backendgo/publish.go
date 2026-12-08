@@ -333,6 +333,8 @@ func (b *Backend) desktopPublish(ctx context.Context, channel string, args []any
 		}
 		_, e := desktopNative(b, "notification", map[string]any{"title": title, "body": body, "silent": false})
 		return desktopOK(nil), e
+	case "publish:version-status":
+		return publishVersionStatus(ctx, desktopText(args, 0), desktopText(args, 1), desktopBool(desktopArg(args, 2)))
 	case "publish:detect":
 		root := desktopText(args, 0)
 		if strings.TrimSpace(root) == "" {

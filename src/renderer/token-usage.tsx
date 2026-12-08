@@ -189,7 +189,8 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
   const [recoveredUsage, setRecoveredUsage] = useState<StatsUsageByRun>({});
   const [discussionUsage, setDiscussionUsage] = useState<StatsDiscussionUsage[]>([]);
   const [discussionUsageError, setDiscussionUsageError] = useState('');
-  const [localUsage, setLocalUsage] = useState<StatsLocalUsageResult | null>(null);
+  const [localUsage, setLocalUsage] = useState<{ since: string; data: Extract<StatsLocalUsageResult, { ok: true }> } | null>(null);
+  const [localUsageError, setLocalUsageError] = useState('');
   const since = days ? usageRangeStart(days, today).toISOString() : '';
 
   useEffect(() => {
@@ -219,22 +220,36 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
   }, [projects, loadAntigravityUsage]);
 
   useEffect(() => {
-    setLocalUsage(null);
     if (!includeLocal) return;
+    setLocalUsageError('');
     if (!loadLocalUsage) {
-      setLocalUsage({ ok: false, error: '本地会话用量需要桌面版' });
+      setLocalUsageError('本地会话用量需要桌面版');
       return;
     }
     let cancelled = false;
-    loadLocalUsage(since).then(result => {
-      if (!cancelled) setLocalUsage(result);
-    }).catch(() => {
-      if (!cancelled) setLocalUsage({ ok: false, error: '读取本地会话用量失败，可重新勾选重试' });
-    });
-    return () => { cancelled = true; };
-  }, [includeLocal, since, projects, loadLocalUsage]);
+    let timer: number;
+    async function refresh() {
+      try {
+        const result = await loadLocalUsage!(since);
+        if (cancelled) return;
+        if (result.ok) {
+          setLocalUsage({ since, data: result });
+          setLocalUsageError('');
+        } else setLocalUsageError(result.error);
+      } catch {
+        if (!cancelled) setLocalUsageError('读取本地会话用量失败');
+      } finally {
+        if (!cancelled) timer = window.setTimeout(refresh, 15000);
+      }
+    }
+    // Workspace polling replaces the project list even when no data changed.
+    // Refresh independently and keep the last snapshot while the logs are read.
+    void refresh();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [includeLocal, since, loadLocalUsage]);
 
-  const supplemental = includeLocal && localUsage?.ok ? localUsage : null;
+  const supplemental = includeLocal && localUsage && localUsage.since <= since ? localUsage.data : null;
+  const localUsagePending = includeLocal && type === 'all' && !supplemental && !localUsageError;
   const showLocal = type === 'all' && !!supplemental;
   const rows = taskUsageRows(projects, days, projectId, supplemental?.usageByRun ?? recoveredUsage, today, type, discussionUsage);
   if (showLocal) rows.push(...localUsageRows(supplemental.sessions, projects, projectId, days ? localDate(new Date(since)) : '', today));
@@ -262,8 +277,8 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
     <p className="settings-hint">聊天讨论用量计入「新建需求」。缓存输入、推理输出计入总量，共享用量只计一次。</p>
     {estimated && <p className="settings-hint">标有「约」的用量包含聊天估算值。</p>}
     {discussionUsageError && type !== 'implement' && <p className="settings-hint" role="status">{discussionUsageError}</p>}
-    {includeLocal && type === 'all' && <p className="settings-hint" role="status">{!localUsage ? '正在读取本地会话用量…' : localUsage.ok ? '本地会话按实际用量日期统计。未关联项目的会话可在「全部」项目中查看。' : localUsage.error}</p>}
-    {!rows.length ? <p className="settings-hint">当前筛选范围暂无已采集用量。</p> : <>
+    {includeLocal && type === 'all' && <p className="settings-hint" role="status">{localUsageError ? `${localUsageError}${supplemental ? '，继续显示上次读取结果。' : ''}` : localUsagePending ? '正在读取本地会话用量…' : '本地会话按实际用量日期统计。未关联项目的会话可在「全部」项目中查看。'}</p>}
+    {!rows.length ? !localUsagePending && <p className="settings-hint">当前筛选范围暂无已采集用量。</p> : <>
       <div className="token-summary">
         {[['总消耗', total, '输入 + 输出'], ['输入', totals.input, `其中缓存 ${formatTokens(totals.cached)}`], ['输出', totals.output, `其中推理 ${formatTokens(totals.reasoning)}`]].map(([label, value, hint]) => <div className="token-summary-card" key={label}><span>{label}</span><strong><TokenValue value={Number(value)} estimated={estimated} /><small>Token</small></strong><span>{hint}</span></div>)}
         <div className="token-summary-card"><span>缓存输入占比</span><strong>{totals.input ? `${estimated ? '约 ' : ''}${(totals.cached / totals.input * 100).toFixed(1)}%` : '—'}</strong><span title={tokenLabel(totals.cached)}>已采集缓存 / 输入</span></div>

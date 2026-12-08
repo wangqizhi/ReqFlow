@@ -2,6 +2,23 @@ import type { Project } from '../core/domain';
 import { pendingCommitItems } from '../core/domain';
 import type { ReqFlowBridge } from './api';
 
+const versionBaselines = new Map<string, string>();
+
+export function publishVersionKey(project: Project) {
+  return 'reqflow-publish-version:' + JSON.stringify([project.id, project.dir, project.versionFile || 'VERSION']);
+}
+
+export function getPublishVersionBaseline(key: string) {
+  const cached = versionBaselines.get(key);
+  if (cached !== undefined) return cached;
+  try { return localStorage.getItem(key) ?? undefined; } catch { return undefined; }
+}
+
+export function savePublishVersionBaseline(key: string, fingerprint: string) {
+  versionBaselines.set(key, fingerprint);
+  try { localStorage.setItem(key, fingerprint); } catch { /* 保留当前会话的基准 */ }
+}
+
 export async function publishProject(project: Project, script: string, api: Pick<ReqFlowBridge, 'gitStatus' | 'gitStage' | 'optimizeCommitMessage' | 'gitCommit' | 'gitPush' | 'runPublish'>, progress: (text: string) => void, terminalRunId?: string) {
   if (!project.dir || !api.runPublish) throw Error('发布仅桌面版支持，请先关联项目目录');
   const root = project.dir;

@@ -4,7 +4,7 @@ import {
   type Item, type Project
 } from '../core/domain';
 import { localDate } from '../core/dates';
-import { itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
+import { executionDuration, itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
 import { agentName } from './assignment';
 import { Check, ChevronDown, Copy, Layers, Pencil, Play, RefreshCw, Rocket, Search, Terminal, X } from './icons';
 
@@ -43,6 +43,7 @@ export interface ChatFlowPanelProps {
   onCopyPrompt(items: Item[]): void;
   onOpenAssign(items: Item[]): void;
   publishScript?: string;
+  versionFileChanged?: boolean;
   publishing?: boolean;
   publishStopping?: boolean;
   onPublish(): void;
@@ -81,7 +82,7 @@ export function ChatFlowPanel({
   project, agentSession, busy, highlightItemId, onClearHighlight,
   onOpenProjectSettings, onOpenDetail, onOpenEditModal, onScheduleItems,
   onSubmitVerify, onRevertItem, onRevertItems, onReleaseItems, onVerifyPass, onVerifyFail, onReopenArchived,
-  onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
+  onCopyPrompt, onOpenAssign, publishScript, versionFileChanged, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
   const [query, setQuery] = useState('');
   const [openStage, setOpenStage] = useState<StageKey | null>(() => defaultOpenStage(project, agentSession));
@@ -89,6 +90,7 @@ export function ChatFlowPanel({
   const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([]);
   const [selectedReleaseIds, setSelectedReleaseIds] = useState<string[]>([]);
   const [selectedRevertIds, setSelectedRevertIds] = useState<string[]>([]);
+  const [executionClock, setExecutionClock] = useState(Date.now);
   const lastSelectedRef = useRef<string>('');
   const userToggledRef = useRef(false);
   const prevRedAlertRef = useRef<StageKey | null>(redAlertStage(project, agentSession));
@@ -111,6 +113,14 @@ export function ChatFlowPanel({
 
   // REQ-396：进入聊天模式后若异步出现红色提示且用户尚未手动折叠/切换栏目，则默认展开带红色提示的栏目
   const currentRedAlert = useMemo(() => redAlertStage(project, agentSession), [project, agentSession]);
+  const showExecutionClock = openStage === 'schedule' && currentRedAlert === 'schedule';
+  useEffect(() => {
+    if (!showExecutionClock) return;
+    setExecutionClock(Date.now());
+    const timer = window.setInterval(() => setExecutionClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [showExecutionClock]);
+
   useEffect(() => {
     const prev = prevRedAlertRef.current;
     prevRedAlertRef.current = currentRedAlert;
@@ -398,14 +408,14 @@ export function ChatFlowPanel({
                   <button
                     type="button"
                     className="btn sm chat-flow-stage-btn chat-flow-publish-btn"
-                    disabled={publishing ? !!publishStopping : publishableCount === 0}
+                    disabled={publishing ? !!publishStopping : publishableCount === 0 && !versionFileChanged}
                     title={publishing
                       ? '中断本次发布及发布脚本的子进程'
                       : verifyPublished
                         ? `当前待验证需求均已发布成功，点击重新发布（${publishScript}）`
                         : publishableCount > 0
                           ? `有 ${publishableCount} 条需求待验证，点击发布时先确认`
-                          : '暂无可发布的待验证需求'}
+                          : versionFileChanged ? '版本文件有变化，点击确认发布' : '暂无可发布的待验证需求'}
                     onClick={onPublish}
                   >
                     <Rocket size={12} />
@@ -430,13 +440,13 @@ export function ChatFlowPanel({
                           }} />
                         <span>全选</span>
                       </label>
-                      <button type="button" className="btn sm" disabled={busy || !selected.length} onClick={() => run(selected)}>
-                        批量{label}{selected.length > 0 && ` · ${selected.length}`}
+                      <button type="button" className="btn sm chat-flow-bulk-action" disabled={busy || !selected.length} onClick={() => run(selected)}>
+                        批量{label}<span className="chat-flow-selection-count" hidden={!selected.length}> · {selected.length}</span>
                       </button>
-                      {selected.length > 0 && <button type="button" className="btn sm plain chat-flow-stage-btn"
-                        disabled={busy} aria-label={`清空已选${label}需求`} title={`清空已选${label}需求`} onClick={() => setIds([])}>
+                      <button type="button" className="icon-btn chat-flow-clear-sel" hidden={!selected.length}
+                        disabled={busy || !selected.length} aria-label={`清空已选${label}需求`} title={`清空已选${label}需求`} onClick={() => setIds([])}>
                         <X size={12} />
-                      </button>}
+                      </button>
                     </div>;
                   })}
                   {isEmpty ? (
@@ -447,6 +457,8 @@ export function ChatFlowPanel({
                         const isExec = itemExecuting(item, agentSession, project);
                         const activeExec = activeAIExecution(item);
                         const sessionOwned = !activeExec && !!agentSession && sessionOwnsItem(item, agentSession, project);
+                        const startedAt = activeExec?.startedAt || (sessionOwned && Number.isFinite(agentSession.startedAt) ? new Date(agentSession.startedAt).toISOString() : '');
+                        const elapsed = Number.isFinite(Date.parse(startedAt)) ? executionDuration(startedAt, executionClock) : '';
                         const execAgentLabel = activeExec
                           ? `${agentName(activeExec.client)} 独占执行中`
                           : sessionOwned && agentSession
@@ -549,6 +561,7 @@ export function ChatFlowPanel({
                                     <RefreshCw size={11} className="terminal-loading-spinner" />
                                     {execAgentLabel}
                                   </span>
+                                  {elapsed && <span className="chat-flow-exec-elapsed">已执行 {elapsed}</span>}
                                   <button type="button" className="btn sm" disabled={busy} onClick={() => onReleaseItems([item])}>
                                     释放任务
                                   </button>

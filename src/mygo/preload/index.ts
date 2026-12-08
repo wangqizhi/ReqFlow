@@ -66,6 +66,7 @@ const channels = {
   pickVerifyProgram: 'file:pickProgram',
   openVerifySource: 'verify:open',
   detectPublish: 'publish:detect',
+  getPublishVersionStatus: 'publish:version-status',
   startShell: 'agent:shell:start',
   startAgent: 'agent:start',
   readAgent: 'agent:read',
