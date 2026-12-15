@@ -411,11 +411,13 @@ export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDe
   }
   const reportState = useRef(onState);
   reportState.current = onState;
+  const activate = useRef<(() => void) | null>(null);
   useEffect(() => {
     let disposed = false, finishedSession = false, offset = 0, timer: ReturnType<typeof setTimeout>;
     let inputQueue = Promise.resolve(), pendingInput = 0;
     let reportedNeedsInput: boolean | undefined, reportedDone: boolean | undefined;
-    const terminal = new Terminal({ disableStdin: logOnly, cursorBlink: !logOnly, scrollback: 5000, fontSize: 13, screenReaderMode: false, fontFamily: 'Consolas, "Microsoft YaHei", monospace', theme: resolveTerminalTheme(chatThemed) });
+    const terminal = new Terminal({ cols: 100, rows: 24, windowsPty: logOnly ? {} : { backend: 'conpty' },
+      disableStdin: logOnly, cursorBlink: !logOnly, scrollback: 5000, fontSize: 13, screenReaderMode: false, fontFamily: 'Consolas, "Microsoft YaHei", monospace', theme: resolveTerminalTheme(chatThemed) });
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!);
     const ime = logOnly ? null : attachTerminalIME(terminal);
     xterm.current = terminal;
@@ -479,17 +481,49 @@ export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDe
     const scrollSub = terminal.onScroll(syncScroll);
     const writeSub = terminal.onWriteParsed(syncScroll);
     const report = (message: string) => { if (!disposed) setError(message); };
-    const size = () => { if (!container.current?.clientWidth || !container.current.clientHeight) return; fit.fit(); syncScroll(); if (finishedSession) return; void bridge.resizeAgent?.(runId, terminal.cols, terminal.rows).then(r => { if (!r.ok) report(r.error || '终端尺寸同步失败'); }).catch(e => report(e.message)); };
-    const observer = new ResizeObserver(size); observer.observe(container.current!); size();
+    // Replay at the original grid before allowing a new window to resize the PTY.
+    let replaying = !logOnly, frame = 0, lastGrid = '', focusPending = true;
+    let settle: ReturnType<typeof setTimeout>;
+    const fitVisible = () => {
+      if (disposed || replaying || !container.current?.clientWidth || !container.current.clientHeight) return;
+      const dims = fit.proposeDimensions();
+      if (!dims || dims.rows < 2 || dims.cols < 2) return;
+      const cols = Math.min(500, dims.cols), rows = Math.min(200, dims.rows);
+      const grid = cols + 'x' + rows;
+      if (terminal.cols !== cols || terminal.rows !== rows) terminal.resize(cols, rows);
+      terminal.refresh(0, rows - 1);
+      syncScroll();
+      if (focusPending && !logOnly && !finishedSession) terminal.focus();
+      focusPending = false;
+      if (finishedSession || logOnly || grid === lastGrid) return;
+      lastGrid = grid;
+      // Serialize with keystrokes so a delayed resize cannot undo a newer one.
+      inputQueue = inputQueue.then(async () => {
+        if (disposed || finishedSession || grid !== lastGrid) return;
+        const result = await bridge.resizeAgent?.(runId, cols, rows);
+        if (!result?.ok) throw Error(result?.error || '终端尺寸同步失败');
+      }).catch(e => { if (grid === lastGrid) { lastGrid = ''; report(e.message); } });
+    };
+    activate.current = () => {
+      focusPending = true;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fitVisible);
+    };
+    const observer = new ResizeObserver(() => {
+      clearTimeout(settle);
+      settle = setTimeout(fitVisible, 80);
+    });
+    observer.observe(container.current!);
     const input = terminal.onData(data => {
-      if (logOnly) return;
+      if (logOnly || finishedSession) return;
+      if (selectedFrame !== null) { selectedFrame = null; syncScroll(); }
       if (pendingInput + data.length > 256 * 1024) {
         report('终端输入积压，请稍后重试');
         return;
       }
       pendingInput += data.length;
       inputQueue = inputQueue.then(async () => {
-        if (disposed) return;
+        if (finishedSession) return;
         const result = await bridge.writeAgent?.(runId, data);
         if (!result?.ok) throw Error(result?.error || '终端输入失败');
       }).catch(e => report(e.message)).finally(() => { pendingInput -= data.length; });
@@ -500,7 +534,8 @@ export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDe
         if (disposed) return;
         if (!r.ok) throw Error(r.error || '读取终端失败');
         // Schedule the next read only after xterm parses this chunk.
-        if (r.truncated && offset !== 0) terminal.reset();
+        if (r.truncated && offset !== 0) { terminal.reset(); replaying = !logOnly; }
+        if (replaying && r.cols && r.rows) terminal.resize(r.cols, r.rows);
         if (r.data) {
           const bytes = Uint8Array.from(atob(r.data), c => c.charCodeAt(0));
           await new Promise<void>(resolve => terminal.write(bytes, resolve));
@@ -509,6 +544,8 @@ export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDe
         offset = r.offset || 0;
         const finished = !!r.done;
         finishedSession = finished;
+        if (r.more) { timer = setTimeout(() => void poll(), 0); return; }
+        if (replaying) { replaying = false; fitVisible(); }
         const needsInput = !logOnly && agentNeedsInput(finished, r.idleMs);
         setDone(previous => previous === finished ? previous : finished);
         setWaiting(previous => previous === needsInput ? previous : needsInput);
@@ -521,10 +558,14 @@ export function AgentTerminal({ runId, project, agent, onClose, onMinimize, onDe
       } catch (e: any) { report(e.message); }
       if (!disposed) timer = setTimeout(() => void poll(), 100);
     };
-    terminal.focus(); void poll();
-    return () => { disposed = true; clearTimeout(timer); observer.disconnect(); scrollbar.removeEventListener('scroll', scrollHistory); scrollSub.dispose(); writeSub.dispose(); input.dispose(); selectionSub.dispose(); ime?.dispose(); terminal.dispose(); xterm.current = null; };
+    void poll();
+    return () => {
+      disposed = true; activate.current = null; cancelAnimationFrame(frame); clearTimeout(settle);
+      clearTimeout(timer); observer.disconnect(); scrollbar.removeEventListener('scroll', scrollHistory); scrollSub.dispose(); writeSub.dispose(); input.dispose(); selectionSub.dispose(); ime?.dispose(); terminal.dispose(); xterm.current = null;
+    };
   }, [runId]);
   useTerminalRenderer(xterm, gpuEnabled, runId);
+  useEffect(() => { activate.current?.(); }, [runId, layout?.expanded, gpuEnabled]);
   useEffect(() => {
     const applyTheme = () => { if (xterm.current) xterm.current.options.theme = resolveTerminalTheme(chatThemed); };
     applyTheme();

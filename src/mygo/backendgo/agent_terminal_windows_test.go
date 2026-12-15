@@ -471,7 +471,11 @@ func TestProjectShellStartsInProjectDirectory(t *testing.T) {
 		t.Fatal(result)
 	}
 	defer desktopTestCall(t, b, "agent:stop", id)
-	desktopTestCall(t, b, "agent:write", id, "[Console]::WriteLine('SHELL-CWD:'+(Get-Location).Path)\r")
+	desktopTestCall(t, b, "agent:resize", id, 85, 8)
+	desktopTestCall(t, b, "agent:write", id, "$savedDir = (Get-Location).Path\r")
+	desktopTestCall(t, b, "agent:resize", id, 140, 42)
+	desktopTestCall(t, b, "agent:resize", id, 110, 26)
+	desktopTestCall(t, b, "agent:write", id, "[Console]::WriteLine('SHELL-CWD:'+$savedDir)\r")
 	deadline := time.Now().Add(15 * time.Second)
 	var output string
 	var offset int64

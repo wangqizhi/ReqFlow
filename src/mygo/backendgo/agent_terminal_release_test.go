@@ -159,6 +159,33 @@ func TestAgentExitReleasesAssignedClaims(t *testing.T) {
 	}
 }
 
+func TestAgentReplayAcrossWindowSizes(t *testing.T) {
+	b := NewBackend(t.TempDir(), t.TempDir(), "test")
+	run := &agentRun{}
+	b.agentRuns = map[string]*agentRun{"terminal": run}
+	run.appendOutput([]byte("start"))
+	run.recordGrid(80, 8)
+	run.appendOutput([]byte("dock"))
+	run.recordGrid(120, 32)
+	run.recordGrid(140, 45)
+	run.appendOutput([]byte("expanded"))
+	run.done = true
+	var offset int64
+	for _, want := range []struct {
+		text       string
+		cols, rows int64
+	}{{"start", 100, 24}, {"dock", 80, 8}, {"expanded", 140, 45}} {
+		r := desktopTestCall(t, b, "agent:read", "terminal", offset, 65536)
+		chunk, err := base64.StdEncoding.DecodeString(coreString(r["data"]))
+		offset += int64(len(want.text))
+		if err != nil || string(chunk) != want.text || desktopInt(r["offset"]) != offset ||
+			desktopInt(r["cols"]) != want.cols || desktopInt(r["rows"]) != want.rows ||
+			r["more"] != (offset < run.total) || r["done"] != (offset == run.total) {
+			t.Fatalf("expected %+v, got %v", want, r)
+		}
+	}
+}
+
 func TestAgentReadBoundedReplay(t *testing.T) {
 	b := NewBackend(t.TempDir(), t.TempDir(), "test")
 	run := &agentRun{}

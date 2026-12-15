@@ -539,11 +539,11 @@ export default function App() {
     if (!r.ok) notify(r.error || '打开目录失败', 'err');
   }
 
-  async function openProjectEditor() {
-    if (!p?.dir || !bridge.openProjectEditor || editorOpening) return;
+  async function openProjectEditor(dir = p?.dir) {
+    if (!dir || !bridge.openProjectEditor || editorOpening) return;
     setEditorOpening(true);
     try {
-      const result = await bridge.openProjectEditor(p.dir);
+      const result = await bridge.openProjectEditor(dir);
       if (!result.ok) throw Error(result.error || '无法用 VS Code 打开目录，请确认已安装 VS Code');
       setDirConfirm(false);
     } catch (error: any) { notify(error.message || '打开编辑器失败', 'err'); }
@@ -1800,13 +1800,15 @@ export default function App() {
     <div className={"app" + (bridge.windowControl ? " desktop-app" : "") + (mode === 'CHAT' ? " chat-shell" : "")}>
       {toast && <div className={'toast ' + toast.kind}>{toast.text}</div>}
       {projectMenu && menuProject && <div ref={projectMenuRef} className="sidebar-project-menu" role="group" aria-label={`${menuProject.name} 的项目操作`}
-        style={{ left: Math.max(8, Math.min(projectMenu.x, innerWidth - 200)), top: Math.max(8, Math.min(projectMenu.y, innerHeight - 230)) }}
+        style={{ left: Math.max(8, Math.min(projectMenu.x, innerWidth - 200)), top: Math.max(8, Math.min(projectMenu.y, innerHeight - 280)) }}
         onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setProjectMenu(null); }}>
         <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectDir} onClick={async () => {
           setProjectMenu(null);
           try { const result = await bridge.openProjectDir!(menuProject.dir!); if (!result.ok) notify(result.error || '打开目录失败', 'err'); }
           catch (error) { notify((error as Error).message, 'err'); }
         }}><FolderOpen size={15} />在资源管理器中打开</button>
+        {mode === 'CHAT' && <button type="button" disabled={editorOpening || !menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectEditor}
+          onClick={() => { setProjectMenu(null); void openProjectEditor(menuProject.dir); }}><FileText size={15} />在编辑器中打开</button>}
         <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectTerminal} onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'cli' }); }}><Terminal size={15} />在 CLI 中打开</button>
         <button type="button" disabled={!bridge.pickDir || !bridge.listDir} onClick={async () => {
           setProjectMenu(null);

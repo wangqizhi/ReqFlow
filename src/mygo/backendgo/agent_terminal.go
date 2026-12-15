@@ -53,7 +53,37 @@ const agentOutputLimit = 2 * 1024 * 1024
 const agentOutputSlack = 64 * 1024
 const finishedAgentOutputBudget = 32 * 1024 * 1024
 
+// ConPTY redraws use absolute cursor positions. Replay each span at its original size.
+type agentGrid struct {
+	offset     int64
+	cols, rows int
+}
+
+func (r *agentRun) recordGrid(cols, rows int) {
+	n := len(r.grids)
+	if n > 0 && r.grids[n-1].offset == r.total {
+		r.grids = r.grids[:n-1]
+	}
+	r.grids = append(r.grids, agentGrid{r.total, cols, rows})
+	for len(r.grids) > 512 || (len(r.grids) > 1 && r.grids[1].offset <= r.total-agentOutputLimit) {
+		r.grids = r.grids[1:]
+	}
+}
+
+func (r *agentRun) gridSpan(offset, end int64) (agentGrid, int64) {
+	grid := agentGrid{0, 100, 24}
+	for i := len(r.grids) - 1; i >= 0; i-- {
+		if r.grids[i].offset <= offset {
+			grid = r.grids[i]
+			break
+		}
+		end = min(end, r.grids[i].offset)
+	}
+	return grid, end
+}
+
 type agentRun struct {
+	grids        []agentGrid
 	mu           sync.Mutex
 	control      sync.Mutex
 	pty          agentPTY
@@ -308,10 +338,12 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 			offset = base
 		}
 		end := r.total
+		var grid agentGrid
 		if size := desktopInt(desktopArg(args, 2)); size > 0 {
 			end = offset + min(end-offset, size, agentOutputSlack)
+			grid, end = r.gridSpan(offset, end)
 		}
-		return desktopOK(map[string]any{"data": base64.StdEncoding.EncodeToString(output[offset-base : end-base]), "offset": end, "done": r.done && end == r.total, "truncated": truncated, "idleMs": r.idleMilliseconds(time.Now().UnixMilli())}), nil
+		return desktopOK(map[string]any{"cols": grid.cols, "rows": grid.rows, "more": end < r.total, "data": base64.StdEncoding.EncodeToString(output[offset-base : end-base]), "offset": end, "done": r.done && end == r.total, "truncated": truncated, "idleMs": r.idleMilliseconds(time.Now().UnixMilli())}), nil
 	}
 	// 指派的交互终端与发布终端共用窗口机制：最大化后在独立窗口继续同一个会话。
 	if channel == "agent:terminal:status" {
@@ -400,7 +432,13 @@ func (b *Backend) desktopAgent(channel string, args []any) (any, error) {
 		if cols < 2 || cols > 500 || rows < 2 || rows > 200 {
 			return nil, errors.New("终端尺寸无效")
 		}
-		return desktopOK(nil), r.pty.Resize(cols, rows)
+		if err := r.pty.Resize(cols, rows); err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		r.recordGrid(cols, rows)
+		r.mu.Unlock()
+		return desktopOK(nil), nil
 	}
 	return nil, errors.New("未知终端操作")
 }

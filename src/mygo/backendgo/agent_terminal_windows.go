@@ -93,7 +93,7 @@ func startAgentPTY(root, agent, prompt string, options agentLaunchOptions, recov
 	if !ok {
 		return nil, errors.New("不支持的交互 Agent：" + agent)
 	}
-	program, err := exec.LookPath("powershell.exe")
+	program, err := exec.LookPath(projectShellPath(os.Environ()))
 	if err != nil {
 		return nil, err
 	}
@@ -119,14 +119,15 @@ func startAgentPTY(root, agent, prompt string, options agentLaunchOptions, recov
 	for i, arg := range launch {
 		quoted[i] = agentPSLiteral(arg)
 	}
-	script := "$ErrorActionPreference='Stop'; " + prefix + "$o=@(" + strings.Join(quoted, ",") + "); $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encodedPrompt + "')); " + invocation
+	// Keep Windows PowerShell quoting for native CLI arguments on pwsh 7.3+.
+	script := "$PSNativeCommandArgumentPassing='Legacy'; $ErrorActionPreference='Stop'; " + prefix + "$o=@(" + strings.Join(quoted, ",") + "); $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encodedPrompt + "')); " + invocation
 	units := utf16.Encode([]rune(script))
 	raw := make([]byte, len(units)*2)
 	for i, u := range units {
 		binary.LittleEndian.PutUint16(raw[i*2:], u)
 	}
 	command := syscall.EscapeArg(program) + " -NoLogo -NoProfile -ExecutionPolicy Bypass -EncodedCommand " + base64.StdEncoding.EncodeToString(raw)
-	pty, err := conpty.Start(command, conpty.ConPtyWorkDir(root), conpty.ConPtyDimensions(100, 24))
+	pty, err := conpty.Start(command, conpty.ConPtyWorkDir(root), conpty.ConPtyEnv(cleanLaunchEnvironment(os.Environ())), conpty.ConPtyDimensions(100, 24))
 	if name == "" {
 		return pty, err
 	}
@@ -167,9 +168,9 @@ type agentPromptPTY struct {
 func (p *agentPromptPTY) Close() error { err := p.agentPTY.Close(); _ = os.Remove(p.file); return err }
 
 func startShellPTY(root string) (agentPTY, error) {
-	program, err := exec.LookPath("powershell.exe")
+	program, err := exec.LookPath(projectShellPath(os.Environ()))
 	if err != nil {
 		return nil, err
 	}
-	return conpty.Start(syscall.EscapeArg(program)+" -NoLogo", conpty.ConPtyWorkDir(root), conpty.ConPtyDimensions(100, 24))
+	return conpty.Start(syscall.EscapeArg(program)+" -NoLogo", conpty.ConPtyWorkDir(root), conpty.ConPtyEnv(cleanLaunchEnvironment(os.Environ())), conpty.ConPtyDimensions(100, 24))
 }

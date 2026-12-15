@@ -114,7 +114,7 @@ export interface ReqFlowBridge {
   startShell?(project: string): Promise<{ ok: boolean; runId?: string; error?: string }>;
   startAgent?(project: string, agent: string, ids: string[]): Promise<AgentStartResult>;
   resumeAgent?(project: string, item: string, run: string): Promise<AgentStartResult>;
-  readAgent?(runId: string, offset: number, maxBytes?: number): Promise<{ ok: boolean; data?: string; offset?: number; done?: boolean; truncated?: boolean; idleMs?: number; error?: string }>;
+  readAgent?(runId: string, offset: number, maxBytes?: number): Promise<{ ok: boolean; data?: string; offset?: number; cols?: number; rows?: number; more?: boolean; done?: boolean; truncated?: boolean; idleMs?: number; error?: string }>;
   /** 终端收起后轮询会话状态（是否仍在运行、距上次输出的毫秒数），不需要传输终端内容。 */
   agentStatus?(runId: string): Promise<{ ok: boolean; done?: boolean; closed?: boolean; idleMs?: number; error?: string }>;
   writeAgent?(runId: string, input: string): Promise<{ ok: boolean; error?: string }>;
