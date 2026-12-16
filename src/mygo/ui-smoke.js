@@ -749,19 +749,23 @@
       const linkedProject = wsNow.state.projects.find(project => project.name === '发布终端UI检查');
       const sidebarTarget = document.querySelector(`.side-project[data-project-id="${linkedProject.id}"]`);
       let cliLaunches = 0;
+      let launchedCli = '';
       const openCLI = window.reqflow.openProjectTerminal;
-      window.reqflow.openProjectTerminal = async id => { cliLaunches++; return { ok: id === linkedProject.id }; };
+      window.reqflow.openProjectTerminal = async (id, cli) => { cliLaunches++; launchedCli = cli || ''; return { ok: id === linkedProject.id }; };
       try {
         sidebarTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 100, clientY: 200 }));
         await waitFor(() => document.querySelector('.sidebar-project-menu'));
         const actions = [...document.querySelectorAll('.sidebar-project-menu button')];
         const labels = actions.map(action => action.textContent.trim());
-        await click(actions[1]);
+        await click(actions.find(action => action.textContent.trim() === '在 CLI 中打开'));
         const confirmation = document.querySelector('[aria-label="确认在 CLI 中打开"]');
-        const safe = !!confirmation && cliLaunches === 0;
+        const cliButtons = [...(confirmation?.querySelectorAll('.cli-picker-options button') || [])];
+        const piBtn = cliButtons.find(el => el.textContent.startsWith('pi'));
+        const safe = !!confirmation && cliLaunches === 0 && cliButtons.length === 4 && !!piBtn;
+        if (piBtn) await click(piBtn);
         await click([...confirmation.querySelectorAll('button')].find(el => el.textContent === '确认'));
         await waitFor(() => !document.querySelector('[aria-label="确认在 CLI 中打开"]'));
-        checks.sidebarProjectContextMenu = { ok: safe && cliLaunches === 1 && labels.join('|') === '在资源管理器中打开|在 CLI 中打开|浏览项目|运行|发布|删除' };
+        checks.sidebarProjectContextMenu = { ok: safe && cliLaunches === 1 && launchedCli === 'pi' && labels.join('|') === '在资源管理器中打开|在编辑器中打开|在 CLI 中打开|浏览项目|运行|发布|删除' };
       } finally { window.reqflow.openProjectTerminal = openCLI; }
 
       const add = document.querySelector('[data-popover-trigger="add"]');

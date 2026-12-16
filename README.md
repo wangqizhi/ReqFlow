@@ -12,7 +12,7 @@ ReqFlow 2.0 是面向个人开发者的 Windows 桌面工作台，使用 Go/MyGO
 
 本地项目的终端默认提供一个 PowerShell 标签。点击终端栏的「+」可在项目目录新建 PowerShell 标签。关闭额外的 PowerShell 或指派终端会停止该标签中的进程。发布和默认 PowerShell 标签可收起。聊天模式可在底部停靠或在聊天区展开同一终端。
 
-聊天模式下，右键本地项目可选「在编辑器中打开」，直接用 VS Code 打开该目录。通过「在 CLI 中打开」启动的外部终端各用一个独立窗口，关闭其中一个窗口时其他项目的 CLI 可以继续运行。
+聊天模式下，右键本地项目可选「在编辑器中打开」，直接用 VS Code 打开该目录；选择「在 CLI 中打开」时可在浮层中切换要启动的 CLI（默认选中项目设置的 CLI，支持双击直接打开）。外部 CLI 优先使用系统标准终端应用启动：Windows 优先以独立窗口打开 Windows Terminal（未安装时回退传统控制台），macOS 使用 Terminal.app 打开独立窗口，关闭其中一个窗口时其他项目的 CLI 可以继续运行。
 
 外部 CLI、内嵌 PowerShell 和通过 PowerShell 指派的交互 CLI 优先使用 PowerShell 7，未安装时使用 Windows PowerShell。终端在底部、聊天区和独立窗口之间切换时沿用同一会话，按原始行列数恢复历史输出，并在显示后重新聚焦输入区。
 

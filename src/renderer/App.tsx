@@ -178,7 +178,7 @@ export default function App() {
   }
   const [deleting, setDeleting] = useState<Project | null>(null);
   const [projectMenu, setProjectMenu] = useState<{ id: string; x: number; y: number } | null>(null);
-  const [projectCommand, setProjectCommand] = useState<{ id: string; action: ProjectCommand } | null>(null);
+  const [projectCommand, setProjectCommand] = useState<{ id: string; action: ProjectCommand; cli?: string } | null>(null);
   const [projectCommandBusy, setProjectCommandBusy] = useState(false);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1733,13 +1733,14 @@ export default function App() {
 
   const menuProject = data.projects.find(project => project.id === projectMenu?.id);
   const commandProject = data.projects.find(project => project.id === projectCommand?.id);
-  async function handleProjectCommand() {
+  async function handleProjectCommand(overrideCli?: string) {
     if (!projectCommand || !commandProject || projectCommandBusy) return;
     const target = commandProject;
     setProjectCommandBusy(true);
     try {
       if (projectCommand.action === 'cli') {
-        const result = await bridge.openProjectTerminal?.(target.id);
+        const chosenCli = overrideCli || projectCommand.cli || target.terminalCli || 'codex';
+        const result = await bridge.openProjectTerminal?.(target.id, chosenCli);
         if (!result?.ok) throw Error(result?.error || '打开终端失败');
       } else if (projectCommand.action === 'run') {
         await runVerifySource(target);
@@ -1809,7 +1810,7 @@ export default function App() {
         }}><FolderOpen size={15} />在资源管理器中打开</button>
         {mode === 'CHAT' && <button type="button" disabled={editorOpening || !menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectEditor}
           onClick={() => { setProjectMenu(null); void openProjectEditor(menuProject.dir); }}><FileText size={15} />在编辑器中打开</button>}
-        <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectTerminal} onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'cli' }); }}><Terminal size={15} />在 CLI 中打开</button>
+        <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectTerminal} onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'cli', cli: menuProject.terminalCli || 'codex' }); }}><Terminal size={15} />在 CLI 中打开</button>
         <button type="button" disabled={!bridge.pickDir || !bridge.listDir} onClick={async () => {
           setProjectMenu(null);
           if (!menuProject.dir || !bridge.openProjectBrowser) {
@@ -1827,12 +1828,26 @@ export default function App() {
       </div>}
       {projectCommand && commandProject && <div className="overlay" role="dialog" aria-modal="true" aria-label={`确认${projectCommand.action === 'publish' && pendingVerificationPublished(commandProject) ? '重新发布' : projectCommandNames[projectCommand.action]}`}
         onClick={event => { if (event.target === event.currentTarget && !projectCommandBusy) setProjectCommand(null); }}>
-        <div className="dialog assign-picker-dialog">
-          <div className="dialog-head"><h3>{projectCommand.action === 'publish' && pendingVerificationPublished(commandProject) ? '重新发布' : projectCommandNames[projectCommand.action]}「{commandProject.name}」</h3></div>
-          <p className="detail-body">{projectCommand.action === 'cli' ? '将按项目设置启动默认 CLI。' : projectCommand.action === 'run'
+        <div className={'dialog ' + (projectCommand.action === 'cli' ? 'cli-picker-dialog' : 'assign-picker-dialog')}>
+          <div className="dialog-head">
+            <div>
+              <h3>{projectCommand.action === 'publish' && pendingVerificationPublished(commandProject) ? '重新发布' : projectCommandNames[projectCommand.action]}「{commandProject.name}」</h3>
+              {projectCommand.action === 'cli' && <p>在项目目录打开所选 CLI；默认项来自项目设置，双击选项可直接打开。</p>}
+            </div>
+            {projectCommand.action === 'cli' && <button type="button" className="icon-btn" aria-label="关闭" disabled={projectCommandBusy} onClick={() => setProjectCommand(null)}><X size={18} /></button>}
+          </div>
+          {projectCommand.action === 'cli' ? <>
+            <p className="detail-body" title={commandProject.dir}>{commandProject.dir}</p>
+            <div className="segmented cli-picker-options" role="group" aria-label="终端 CLI">{TERMINAL_CLIS.map(([id, label]) => {
+              const selected = (projectCommand.cli || commandProject.terminalCli || 'codex') === id;
+              return <button type="button" key={id} autoFocus={selected} aria-pressed={selected} className={selected ? 'on' : ''} disabled={projectCommandBusy}
+                onClick={() => setProjectCommand(current => current ? { ...current, cli: id } : null)}
+                onDoubleClick={() => void handleProjectCommand(id)}>{label}{(commandProject.terminalCli || 'codex') === id ? ' · 默认' : ''}</button>;
+            })}</div>
+          </> : <p className="detail-body">{projectCommand.action === 'run'
             ? `将运行验证源 ${commandProject.verifySource?.value || ''}。`
-            : `将运行项目的发布脚本。当前有 ${commandProject.items.filter(item => item.status === 'pending_verification').length} 条待验证需求。`}</p>
-          <div className="dialog-actions"><button type="button" className="btn" autoFocus disabled={projectCommandBusy} onClick={() => setProjectCommand(null)}>取消</button>
+            : `将运行项目的发布脚本。当前有 ${commandProject.items.filter(item => item.status === 'pending_verification').length} 条待验证需求。`}</p>}
+          <div className="dialog-actions"><button type="button" className="btn" autoFocus={projectCommand.action !== 'cli'} disabled={projectCommandBusy} onClick={() => setProjectCommand(null)}>取消</button>
             <button type="button" className="btn primary" disabled={projectCommandBusy} onClick={() => void handleProjectCommand()}>{projectCommandBusy ? '正在启动…' : '确认'}</button></div>
         </div>
       </div>}

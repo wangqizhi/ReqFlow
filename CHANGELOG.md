@@ -2,6 +2,11 @@
 
 ReqFlow 各版本的更新说明，按版本从新到旧排列。完整发布说明见 `docs/release-<版本>.md`。
 
+## 2.27.2
+
+- 外部 CLI 优先使用系统标准终端应用启动：Windows 优先以独立窗口打开 Windows Terminal（未安装时回退传统控制台），macOS 使用 Terminal.app 打开独立窗口。
+- 聊天模式及侧栏右键项目「在 CLI 中打开」支持选择要启动的 CLI（Codex、Claude Code、pi、Antigravity），默认选中项目设置的 CLI，支持双击直接打开。
+
 ## 2.27.1
 
 - 聊天模式可右键项目，用 VS Code 打开本地目录。
