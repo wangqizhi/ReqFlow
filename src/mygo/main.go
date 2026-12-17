@@ -484,7 +484,11 @@ func smokeUI(w *mygo.Window, path string, native *nativeHost) {
                   }
                   button('数据看板').click();await pause();
                   if(SURFACE==='stats') {
-                    const page=document.querySelector('.stats-page'),calendar=page.querySelector('.activity-calendar');
+                    const page=document.querySelector('.stats-page');
+                    const first=page.querySelector('.stats-tabs [role="tab"]');
+                    const defaultTokens=first.textContent==='Token 消耗'&&first.getAttribute('aria-selected')==='true';
+                    button('需求趋势').click(); await pause();
+                    const calendar=page.querySelector('.activity-calendar');
                     const rect=page.getBoundingClientRect();
                     const layout=rect.bottom<=innerHeight+1&&page.scrollWidth===page.clientWidth&&calendar.querySelectorAll('button.activity-day').length===365;
                     button('Token 消耗').click(); await pause();
@@ -494,11 +498,16 @@ func smokeUI(w *mygo.Window, path string, native *nativeHost) {
                     const end=Date.now()+5000;
                     while(!page.querySelector('.token-ranking')?.textContent.includes('reqflow-creation-ui')&&Date.now()<end) await new Promise(r=>setTimeout(r,40));
                     const creationVisible=page.querySelector('.token-ranking')?.textContent.includes('reqflow-creation-ui')&&select('新建需求').getAttribute('aria-pressed')==='true';
+                    const model=page.querySelector('.token-models [title="reqflow-creation-ui"]');
+                    model.click(); await pause();
+                    const hidden=model.getAttribute('aria-pressed')==='false'&&!page.querySelector('.token-ranking')?.textContent.includes('reqflow-creation-ui');
+                    model.click(); await pause();
+                    const toggled=hidden&&page.querySelector('.token-ranking')?.textContent.includes('reqflow-creation-ui');
                     select('需求实现').click();
                     await pause();
                     const excludesCreation=!page.querySelector('.token-ranking')?.textContent.includes('reqflow-creation-ui');
                     button('需求趋势').click(); await pause();
-                    return {ok:layout&&creationVisible&&excludesCreation,layout,creationVisible,excludesCreation,height:innerHeight};
+                    return {ok:defaultTokens&&toggled&&layout&&creationVisible&&excludesCreation,defaultTokens,toggled,layout,creationVisible,excludesCreation,height:innerHeight};
                   }
                   if(SURFACE==='milestones') {
                     // REQ-190：点击项目切换到 Git 里程碑视图，时间轴与卡片不得横向溢出。
@@ -507,6 +516,7 @@ func smokeUI(w *mygo.Window, path string, native *nativeHost) {
                     tag.click();
                     await pause();
                     if(document.querySelector('.milestone-view')||tag.getAttribute('aria-pressed')!=='true') return {ok:false,error:'project filter navigated instead of filtering',height:innerHeight};
+                    button('项目分布').click(); await pause();
                     const link=document.querySelector('.stats-project-link');
                     if(!link) return {ok:false,error:'no project milestone link',height:innerHeight};
                     link.click();

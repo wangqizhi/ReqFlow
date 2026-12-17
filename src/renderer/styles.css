@@ -1670,6 +1670,8 @@ button.activity-day:focus-visible, .activity-day.selected { outline: 2px solid v
 
 .token-usage-scroll { overflow-x: auto; margin: 12px 0; }
 .token-usage-scroll td:first-child { min-width: 180px; overflow-wrap: anywhere; }
+.token-models { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 16px 0; color: var(--ink-2); font-size: 13px; }
+.token-models .tag-btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .token-usage-block .stats-chart-head { align-items: center; }
 .token-usage-block .stats-chart-head h4 { margin: 0; }
 .token-local-check { align-self: center; white-space: nowrap; }

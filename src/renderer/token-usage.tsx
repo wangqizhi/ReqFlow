@@ -91,6 +91,28 @@ function usageRangeStart(days: number, today: string) {
   return start;
 }
 
+const excludedModelsKey = 'reqflow.stats.excludedModels';
+
+function readExcludedModels(): Set<string> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(excludedModelsKey) || '[]');
+    if (Array.isArray(saved)) return new Set(saved.filter(value => typeof value === 'string'));
+  } catch { /* Storage can be unavailable in a private WebView. */ }
+  return new Set();
+}
+
+export function usageModel(name: string, reported?: string) {
+  const model = name?.trim() || '未知模型';
+  const explicit = reported?.trim();
+  const suffix = model.match(/(?:[-_:·\/\s]+|\s*[(（\[])\s*(none|minimal|low|medium|high|xhigh|extra[-_ ]?high|max|ultra|极低|低|中|高|极高|最高|超高)\s*[)）\]]?$/i);
+  // Some model families use max/ultra as part of the actual model ID.
+  if (!suffix?.index || /(?:^|\/)(?:qwen[^/]*-max|gpt-5\.1-codex-max|gemini[^/]*-ultra)$/i.test(model)) {
+    return { model, effort: explicit || '未提供' };
+  }
+  const level = suffix[1].toLowerCase().replace(/^extra[-_ ]?high$/, 'xhigh');
+  return { model: model.slice(0, suffix.index).trim(), effort: explicit && explicit !== '未提供' ? explicit : level };
+}
+
 export function taskUsageRows(projects: Project[], days: number, projectId = '', usageByRun?: StatsUsageByRun, today = localDate(), type: UsageType = 'all', discussionUsage: StatsDiscussionUsage[] = []): UsageRow[] {
   const cutoff = days ? usageRangeStart(days, today).getTime() : 0;
   const end = new Date(today + 'T00:00:00');
@@ -104,7 +126,7 @@ export function taskUsageRows(projects: Project[], days: number, projectId = '',
     const key = `${turn.projectId}/discussion/${turn.turnId}`;
     rows.set(key, {
       key, projectId: turn.projectId, project, requirement: 'AI 讨论', client: 'chat-mode',
-      model: turn.model || '未知模型', effort: turn.reasoningEffort || '未提供', input: turn.inputTokens,
+      ...usageModel(turn.model, turn.reasoningEffort), input: turn.inputTokens,
       output: turn.outputTokens, cached: 0, reasoning: 0, source: turn.estimated ? '聊天估算' : '供应商上报',
       estimated: turn.estimated, shared: false, time: turn.time, type: 'create',
     });
@@ -125,17 +147,18 @@ export function taskUsageRows(projects: Project[], days: number, projectId = '',
         : Array.isArray(event.usage) && event.usage.length ? event.usage : client === 'antigravity' && run ? usageByRun?.[run] : undefined;
       if (!Array.isArray(usage)) continue;
       for (const [index, u] of usage.entries()) {
+        const { model, effort } = usageModel(u.model, u.reasoningEffort);
         const shared = !!turn || (rowType === 'implement' && u.scope === 'run');
         // Shared task snapshots may be collected again as each requirement
         // completes. Keep the newest cumulative snapshot, never add copies.
         const key = turn ? `${project.id}/create/${turn}/${index}` : shared && run && u.sessionId
-          ? `${project.id}/${run}/${u.sessionId}/${u.model}/${u.reasoningEffort || ''}`
+          ? `${project.id}/${run}/${u.sessionId}/${model}/${effort}`
           : `${project.id}/${item.id}/${rowType}/${event.time}/${index}`;
         const previous = rows.get(key);
         const requirement = previous && !previous.requirement.split('、').includes(item.number) ? `${previous.requirement}、${item.number}` : previous?.requirement || item.number;
         const previousStamp = previous ? Date.parse(previous.time) : 0;
         if (previous && (turn ? previousStamp <= stamp : previousStamp > stamp)) { previous.requirement = requirement; continue; }
-        rows.set(key, { key, projectId: project.id, project: project.name, requirement, client, model: u.model || '未知模型', effort: u.reasoningEffort || '未提供', input: Number(u.inputTokens) || 0, output: Number(u.outputTokens) || 0, cached: Number(u.cachedInputTokens) || 0, reasoning: Number(u.reasoningOutputTokens) || 0, source: u.source || '客户端上报', shared, time: event.time, type: rowType });
+        rows.set(key, { key, projectId: project.id, project: project.name, requirement, client, model, effort, input: Number(u.inputTokens) || 0, output: Number(u.outputTokens) || 0, cached: Number(u.cachedInputTokens) || 0, reasoning: Number(u.reasoningOutputTokens) || 0, source: u.source || '客户端上报', shared, time: event.time, type: rowType });
       }
     }
   }
@@ -151,7 +174,7 @@ function localUsageRows(sessions: StatsLocalUsage[], projects: Project[], projec
     .map(row => ({
       key: JSON.stringify([row.projectId, row.client, row.sessionId, row.day, row.model, row.reasoningEffort]),
       projectId: row.projectId, project: names.get(row.projectId) || '未关联项目', requirement: '本地会话',
-      client: row.client, model: row.model, effort: row.reasoningEffort || '未提供', input: row.inputTokens,
+      client: row.client, ...usageModel(row.model, row.reasoningEffort), input: row.inputTokens,
       output: row.outputTokens, cached: row.cachedInputTokens || 0, reasoning: row.reasoningOutputTokens || 0,
       source: 'Agent 本地会话', shared: false, time: row.day + 'T00:00:00', type: 'local',
     }));
@@ -178,6 +201,14 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
   includeLocal?: boolean;
   onIncludeLocalChange?: (value: boolean) => void;
 }) {
+  const [excluded, setExcluded] = useState(readExcludedModels);
+  function toggleModel(model?: string) {
+    const next = new Set(excluded);
+    if (!model) next.clear();
+    else if (!next.delete(model)) next.add(model);
+    setExcluded(next);
+    try { localStorage.setItem(excludedModelsKey, JSON.stringify([...next])); } catch { /* Keep session selection. */ }
+  }
   const [group, setGroup] = useState('model');
   const [type, setType] = useState<UsageType>('all');
   const [internalIncludeLocal, setInternalIncludeLocal] = useState(false);
@@ -251,8 +282,10 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
   const supplemental = includeLocal && localUsage && localUsage.since <= since ? localUsage.data : null;
   const localUsagePending = includeLocal && type === 'all' && !supplemental && !localUsageError;
   const showLocal = type === 'all' && !!supplemental;
-  const rows = taskUsageRows(projects, days, projectId, supplemental?.usageByRun ?? recoveredUsage, today, type, discussionUsage);
-  if (showLocal) rows.push(...localUsageRows(supplemental.sessions, projects, projectId, days ? localDate(new Date(since)) : '', today));
+  const available = taskUsageRows(projects, days, projectId, supplemental?.usageByRun ?? recoveredUsage, today, type, discussionUsage);
+  if (showLocal) available.push(...localUsageRows(supplemental.sessions, projects, projectId, days ? localDate(new Date(since)) : '', today));
+  const models = [...new Set(available.map(row => row.model))].sort();
+  const rows = available.filter(row => !excluded.has(row.model));
   const groups = new Map<string, { label: string; input: number; output: number; cached: number; reasoning: number; estimated: boolean }>();
   for (const row of rows) {
     const label = group === 'model' ? `${row.model} · ${row.effort}` : group === 'project' ? row.project : `${row.project} · ${row.requirement}${row.shared ? '（共享执行）' : ''}`;
@@ -274,11 +307,16 @@ export function TokenUsage({ projects, days, projectId, today, loadAntigravityUs
       <div className="segmented" role="group" aria-label="Token 统计维度">{[['model', '模型与思考等级'], ['project', '项目'], ['requirement', '需求']].map(([id, label]) => <button type="button" key={id} aria-pressed={group === id} className={group === id ? 'on' : ''} onClick={() => setGroup(id)}>{label}</button>)}</div>
       <label className="fb-show-hidden token-local-check"><input type="checkbox" checked={includeLocal && type === 'all'} disabled={type !== 'all'} onChange={e => setIncludeLocal(e.target.checked)} />计入 Agent 本地会话</label>
     </div>
+    {!!models.length && <div className="token-models" role="group" aria-label="计入统计的模型">
+      <span>计入模型 {models.filter(model => !excluded.has(model)).length}/{models.length}</span>
+      <button type="button" className="btn sm" disabled={!excluded.size} onClick={() => toggleModel()}>全部开启</button>
+      {models.map(model => <button type="button" key={model} title={model} className={excluded.has(model) ? 'tag-btn' : 'tag-btn on'} aria-pressed={!excluded.has(model)} onClick={() => toggleModel(model)}>{model}</button>)}
+    </div>}
     <p className="settings-hint">聊天讨论用量计入「新建需求」。缓存输入、推理输出计入总量，共享用量只计一次。</p>
     {estimated && <p className="settings-hint">标有「约」的用量包含聊天估算值。</p>}
     {discussionUsageError && type !== 'implement' && <p className="settings-hint" role="status">{discussionUsageError}</p>}
     {includeLocal && type === 'all' && <p className="settings-hint" role="status">{localUsageError ? `${localUsageError}${supplemental ? '，继续显示上次读取结果。' : ''}` : localUsagePending ? '正在读取本地会话用量…' : '本地会话按实际用量日期统计。未关联项目的会话可在「全部」项目中查看。'}</p>}
-    {!rows.length ? !localUsagePending && <p className="settings-hint">当前筛选范围暂无已采集用量。</p> : <>
+    {!rows.length ? !localUsagePending && <p className="settings-hint">{models.length ? '当前范围的模型均已关闭，请选择要计入的模型。' : '当前筛选范围暂无已采集用量。'}</p> : <>
       <div className="token-summary">
         {[['总消耗', total, '输入 + 输出'], ['输入', totals.input, `其中缓存 ${formatTokens(totals.cached)}`], ['输出', totals.output, `其中推理 ${formatTokens(totals.reasoning)}`]].map(([label, value, hint]) => <div className="token-summary-card" key={label}><span>{label}</span><strong><TokenValue value={Number(value)} estimated={estimated} /><small>Token</small></strong><span>{hint}</span></div>)}
         <div className="token-summary-card"><span>缓存输入占比</span><strong>{totals.input ? `${estimated ? '约 ' : ''}${(totals.cached / totals.input * 100).toFixed(1)}%` : '—'}</strong><span title={tokenLabel(totals.cached)}>已采集缓存 / 输入</span></div>

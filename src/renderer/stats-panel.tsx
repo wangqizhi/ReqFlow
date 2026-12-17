@@ -15,10 +15,10 @@ const SERIES_BLUE = '#2a78d6';        // 分类槽 1（白面板 4.6:1）
 const TRACK_BLUE = '#cde2fb';         // 同 ramp 浅阶，条形图轨道
 const RANGES: [label: string, days: number][] = [['今日', 1], ['近 7 天', 7], ['近 14 天', 14], ['近 30 天', 30], ['全部', 0]];
 const STATS_TABS = [
+  ['tokens', 'Token 消耗'],
   ['requirements', '需求趋势'],
   ['execution', 'AI 执行'],
   ['projects', '项目分布'],
-  ['tokens', 'Token 消耗'],
   ['details', '每日明细'],
 ] as const;
 type StatsTab = typeof STATS_TABS[number][0];
@@ -229,7 +229,7 @@ function MilestoneView({ project, state, onBack, onReload }: { project: Project;
 
 export function StatsPanel({ workspace }: { workspace?: Workspace | null }) {
   const [range, setRange] = useState(7);
-  const [activeTab, setActiveTab] = useState<StatsTab>('requirements');
+  const [activeTab, setActiveTab] = useState<StatsTab>(STATS_TABS[0][0]);
   const [projectId, setProjectId] = useState(''); // 空 = 全部项目合计
   const [includeLocalUsage, setIncludeLocalUsage] = useState(false);
   const [milestoneId, setMilestoneId] = useState('');

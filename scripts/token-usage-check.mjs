@@ -9,10 +9,15 @@ const temp = await mkdtemp(path.join(os.tmpdir(), 'reqflow-usage-'));
 try {
   const outfile = path.join(temp, 'usage.mjs');
   await build({ entryPoints: ['src/renderer/token-usage.tsx'], bundle: true, platform: 'node', format: 'esm', outfile });
-  const { taskUsageRows, usageTrend, hasUnreportedAntigravityTask } = await import(pathToFileURL(outfile));
+  const { taskUsageRows, usageTrend, hasUnreportedAntigravityTask, usageModel } = await import(pathToFileURL(outfile));
+  assert.deepEqual(usageModel('Gemini 4 Neon (XHigh)'), { model: 'Gemini 4 Neon', effort: 'xhigh' });
+  assert.deepEqual(usageModel('gemini-4-neon-high', 'medium'), { model: 'gemini-4-neon', effort: 'medium' });
+  assert.deepEqual(usageModel('qwen4-max'), { model: 'qwen4-max', effort: '未提供' });
+  assert.deepEqual(usageModel('gpt-5.1-codex-max-high'), { model: 'gpt-5.1-codex-max', effort: 'high' });
   const now = Date.now();
   const history = (offset, tokens) => ({ event: '实现完成', time: new Date(now + offset).toISOString(), execution: { runId: 'run' }, usage: [{ model: 'model', reasoningEffort: 'high', scope: 'run', sessionId: 'exact-session', inputTokens: tokens, outputTokens: 10 }] });
   const projects = [{ id: 'p', name: 'Project', items: [{ id: 'a', number: 'REQ-A', history: [history(0, 100)] }, { id: 'b', number: 'REQ-B', history: [history(1, 120)] }] }];
+  Object.assign(projects[0].items[0].history[0].usage[0], { model: 'model-high', reasoningEffort: '' });
   const rows = taskUsageRows(projects, 7);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].input, 120);
