@@ -4,18 +4,19 @@ import {
   chatModelLabel, chatSources,
   type ChatCandidate as Draft, type ChatCandidateItem, type ChatHistoryEntry,
   type ChatImage, type ChatMessage as Message, type ChatPoolAction, type ChatPublishAction,
-  type ChatSource, type ChatSourceCounts, type ChatSubmissionReceipt
+  type ChatSource, type ChatSourceCounts, type ChatSubmissionReceipt, type DirectRequirementStage
 } from '../core/ai-chat';
 import { candidateKinds, mergeCandidateReply } from '../core/ai-candidate-review';
 import { createPublishConfigCandidate, isPublishCommand } from '../core/chat-publish';
-import { pendingVerificationPublished, scheduledBatch, type Item, type Project } from '../core/domain';
-import { itemExecuting, type AgentSession } from './agent-session';
+import { activeAIExecution, pendingVerificationPublished, scheduledBatch, unresolvedFailures, type Item, type Project } from '../core/domain';
+import { itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
+import { agentName } from './assignment';
 import { bridge, type FileEntry } from './api';
 import { useAIChatSession } from './ai-chat-session';
 import { ChatFlowPanel } from './chat-flow-panel';
 import { isSSH } from './ssh-directory';
 import {
-  BarChart, Check, CheckSquare, ChevronDown, ChevronRight, Cpu, FileText, Folder, History, ImageIcon,
+  BarChart, Check, CheckSquare, ChevronDown, ChevronRight, Cpu, Eye, FileText, Folder, FolderOpen, History, ImageIcon,
   Layers, Plus, RefreshCw, Rocket, Send, Settings, ShieldAlert, Square, Terminal, Trash, Wand, X
 } from './icons';
 import { renderMarkdown } from './markdown';
@@ -274,9 +275,12 @@ export interface ChatModeProps {
   onDeleteItem(id: string): Promise<boolean>;
   onOpenSettings(): void;
   onOpenProjectSettings(): void;
+  onSaveProjectDescription(description: string): Promise<boolean>;
+  onOpenProjectRules?(): void;
   onOpenDetail(item: Item): void;
   onOpenEditModal(item: Item): void;
   onMoveItem(item: Item): void;
+  onDeferItem(item: Item): void;
   onRequestDelete(item: Item): void;
   onReview(items: Item[]): void;
   onCreateItem(body: string, images: ChatImage[]): Promise<Item | undefined>;
@@ -284,6 +288,9 @@ export interface ChatModeProps {
   onConfigureTemplates(): void;
   onSavePromptTemplate(template: { name: string; content: string }): Promise<boolean>;
   onScheduleItems(ids: string[]): Promise<boolean> | void;
+  scheduleStale?: boolean;
+  canRescheduleStale?: boolean;
+  onRescheduleStale?(): void;
   onSubmitVerify(item: Item): void;
   onRevertItem(item: Item): void;
   onRevertItems(items: Item[]): void;
@@ -313,8 +320,30 @@ export interface ChatModeProps {
   notify(text: string, kind?: 'ok' | 'err'): void;
 }
 
+const DIRECT_STAGE_LABELS: Record<DirectRequirementStage, string> = {
+  pool: '需求池',
+  schedule: '排期表',
+  executing: '执行中',
+  pending_verification: '待验证',
+  archived: '已归档',
+  removed: '已删除',
+};
+
+const DIRECT_STAGE_ORDER: readonly DirectRequirementStage[] = [
+  'executing', 'pending_verification', 'schedule', 'pool', 'archived', 'removed',
+];
+
+function StageStatusIcon({ stage, size = 12 }: { stage: DirectRequirementStage; size?: number }) {
+  if (stage === 'pool') return <Layers size={size} />;
+  if (stage === 'schedule') return <History size={size} />;
+  if (stage === 'executing') return <RefreshCw size={size} className="terminal-loading-spinner" />;
+  if (stage === 'pending_verification') return <Eye size={size} />;
+  if (stage === 'archived') return <Check size={size} />;
+  return <Trash size={size} />;
+}
+
 function getLiveStage(project: Project, item: Item, agentSession?: AgentSession) {
-  if (item.archived) return { key: 'archived' as const, label: '归档', editable: false };
+  if (item.archived) return { key: 'archived' as const, label: '已归档', editable: false };
   if (itemExecuting(item, agentSession, project)) return { key: 'executing' as const, label: '执行中', editable: false };
   if (item.status === 'pending_verification') return { key: 'pending_verification' as const, label: '待验证', editable: false };
   if (item.status === 'in_progress' || (item.status === 'ready' && !!scheduledBatch(project, item))) {
@@ -323,9 +352,24 @@ function getLiveStage(project: Project, item: Item, agentSession?: AgentSession)
   return { key: 'pool' as const, label: '需求池', editable: true };
 }
 
-function SubmittedChatRequirement({ item, stage, onLocate, onSchedule, onDelete, onRevert, busy }: {
+function getExecutingAgentLabel(project: Project, item: Item, agentSession?: AgentSession): string {
+  const activeExec = activeAIExecution(item);
+  if (activeExec) return agentName(activeExec.client);
+  if (agentSession && sessionOwnsItem(item, agentSession, project)) return agentName(agentSession.agent);
+  return '';
+}
+
+function SubmittedChatRequirement({
+  item, stage, agentLabel, previousStage, updatedAt, recentlyUpdated, direct,
+  onLocate, onSchedule, onDelete, onRevert, busy
+}: {
   item: Item;
   stage: ReturnType<typeof getLiveStage>;
+  agentLabel?: string;
+  previousStage?: DirectRequirementStage;
+  updatedAt?: string;
+  recentlyUpdated?: boolean;
+  direct?: boolean;
   onLocate(): void;
   onSchedule(): void;
   onDelete(): void;
@@ -335,21 +379,56 @@ function SubmittedChatRequirement({ item, stage, onLocate, onSchedule, onDelete,
   const [expanded, setExpanded] = useState(false);
   const label = item.title.trim() || item.body.trim();
   const criteria = item.criteria.filter(Boolean);
-  return <div className="chat-req-item submitted chat-submitted-requirement">
+  const failures = unresolvedFailures(item);
+  const stageText = stage.key === 'executing' && agentLabel ? `${stage.label} · ${agentLabel}` : stage.label;
+  const formattedUpdatedAt = updatedAt && Number.isFinite(Date.parse(updatedAt))
+    ? new Date(updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    : '';
+  return <div
+    className={`chat-req-item submitted chat-submitted-requirement stage-${stage.key}${direct ? ' is-direct' : ''}${recentlyUpdated ? ' is-updated' : ''}`}
+    data-stage={stage.key}
+  >
     <div className="chat-submitted-line">
-      <button type="button" className="chat-req-item-title" title={`${item.number} · ${stage.label}，点击定位\n${label}`} onClick={onLocate}>{label}</button>
-      {stage.key === 'pool' ? <>
-        <button type="button" className="btn sm" disabled={busy} onClick={onSchedule}>排期</button>
-        <button type="button" className="btn sm" disabled={busy} onClick={onDelete}>删除</button>
-      </> : stage.key === 'schedule' ? (
-        <button type="button" className="btn sm" disabled={busy} title="退回需求池后可以重新排期或删除" onClick={onRevert}>退回需求池</button>
-      ) : <span className="muted">{stage.label}</span>}
-      <button type="button" className="btn sm plain" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : '展开'}</button>
+      <span
+        className={`chat-req-stage-badge stage-${stage.key}`}
+        title={previousStage && previousStage !== stage.key ? `状态更新：${DIRECT_STAGE_LABELS[previousStage]} → ${stage.label}` : `当前状态：${stageText}`}
+      >
+        <StageStatusIcon stage={stage.key} size={12} />
+        <span>{stage.label}</span>
+      </span>
+      <code className="chat-req-number">{item.number}</code>
+      <button type="button" className="chat-req-item-title" title={`${item.number} · ${stageText}，点击定位\n${label}`} onClick={onLocate}>{label}</button>
+      <div className="chat-submitted-actions">
+        {stage.key === 'pool' ? <>
+          <button type="button" className="btn sm" disabled={busy} onClick={onSchedule}>排期</button>
+          <button type="button" className="btn sm" disabled={busy} onClick={onDelete}>删除</button>
+        </> : stage.key === 'schedule' ? (
+          <button type="button" className="btn sm" disabled={busy} title="退回需求池后可以重新排期或删除" onClick={onRevert}>退回需求池</button>
+        ) : stage.key === 'executing' && agentLabel ? (
+          <span className="chat-req-agent-tag" title={`${agentLabel} 正在执行`}>{agentLabel}</span>
+        ) : null}
+        <button type="button" className="btn sm plain" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : '展开'}</button>
+      </div>
     </div>
+    {direct && previousStage && previousStage !== stage.key && (
+      <div className="chat-req-status-trail" aria-label="状态更新记录">
+        <span className="chat-req-status-trail-dot" aria-hidden="true" />
+        <span>状态更新：{DIRECT_STAGE_LABELS[previousStage]} → {stage.label}{stage.key === 'executing' && agentLabel ? `（${agentLabel}）` : ''}</span>
+        {formattedUpdatedAt && <time dateTime={updatedAt}>{formattedUpdatedAt}</time>}
+      </div>
+    )}
     {expanded && <div className="chat-submitted-details">
-      <div className="chat-req-item-meta"><span>{item.number} · {stage.label}</span><span className={`badge ${item.type}`}>{candidateKinds[item.type] || item.type}</span><span className="priority">{item.priority}</span></div>
+      <div className="chat-req-item-meta">
+        <span>{item.number} · {stageText}</span>
+        <span className={`badge ${item.type}`}>{candidateKinds[item.type] || item.type}</span>
+        <span className="priority">{item.priority}</span>
+        {formattedUpdatedAt && <span className="muted">更新于 {formattedUpdatedAt}</span>}
+      </div>
       <p className="chat-req-item-body">{item.body}</p>
       {criteria.length > 0 && <ul>{criteria.map((entry, index) => <li key={index}>{entry}</li>)}</ul>}
+      {failures.length > 0 && (
+        <p className="chat-req-failure-note"><ShieldAlert size={12} /><span>最近退回：{failures[failures.length - 1].note}</span></p>
+      )}
     </div>}
   </div>;
 }
@@ -463,7 +542,7 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
 
 function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
-  onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onMoveItem, onRequestDelete, onReview, onCreateItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
+  onOpenSettings, onOpenProjectSettings, onSaveProjectDescription, onOpenProjectRules, onOpenDetail, onOpenEditModal, onMoveItem, onDeferItem, onRequestDelete, onReview, onCreateItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, scheduleStale, canRescheduleStale, onRescheduleStale, onSubmitVerify,
   onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyItems, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
   publishScript, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
   onDetectPublishScript, onExecutePublish, onStopPublish,
@@ -473,6 +552,10 @@ function ChatModeSession({
   const terminalInChatTabs = terminalPanelOpen && terminalView !== 'docked';
   const { draft, sources, setSources, ready, warning, edit, persist, flush } = useAIChatSession(project.id);
   const { input, images, messages, drafts, outgoing } = draft;
+  const [pinCollapsed, setPinCollapsed] = useState(false);
+  const [editingDesc, setEditingDesc] = useState(false);
+  const [descDraft, setDescDraft] = useState(project.description || '');
+  const [savingDesc, setSavingDesc] = useState(false);
 
   const [aiSettings, setAISettings] = useState<AISettings | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string>(() => {
@@ -510,6 +593,10 @@ function ChatModeSession({
   const [mdReceipts, setMdReceipts] = useState<Record<string, ChatSubmissionReceipt>>({});
   const [highlight, setHighlight] = useState<{ id: string }>();
   const setHighlightItemId = (id: string) => setHighlight({ id });
+  const [updatedReqIds, setUpdatedReqIds] = useState<Set<string>>(() => new Set());
+  const [bumpSeq, setBumpSeq] = useState(0);
+  const highlightTimersRef = useRef(new Map<string, number>());
+  const summaryCursorRef = useRef<Partial<Record<DirectRequirementStage, number>>>({});
   const [away, setAway] = useState(false);
   const [detectingPublish, setDetectingPublish] = useState(false);
   const [activePublishActionId, setActivePublishActionId] = useState('');
@@ -764,11 +851,151 @@ function ChatModeSession({
     setHighlightItemId(id);
   }, []);
 
-  function submittedCard(id: string, number: string, key = id) {
+  const flashRequirementCards = useCallback((ids: string[], durationMs = 2400) => {
+    if (!ids.length) return;
+    setUpdatedReqIds(prev => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+    for (const id of ids) {
+      const prevTimer = highlightTimersRef.current.get(id);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      const timer = window.setTimeout(() => {
+        highlightTimersRef.current.delete(id);
+        setUpdatedReqIds(prev => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }, durationMs);
+      highlightTimersRef.current.set(id, timer);
+    }
+  }, []);
+
+  useEffect(() => () => {
+    highlightTimersRef.current.forEach(timer => window.clearTimeout(timer));
+    highlightTimersRef.current.clear();
+  }, []);
+
+  // REQ-447：汇总聊天区直接计入的需求，实时追踪状态并在状态变更时自动移至底部，避免旧需求沉底难找
+  const directStageEntries = useMemo(() => {
+    const entries: { id: string; number: string; stage: DirectRequirementStage; recordedStage?: DirectRequirementStage }[] = [];
+    for (const msg of messages) {
+      const req = msg.directRequirement;
+      if (!req) continue;
+      const item = project.items.find(entry => entry.id === req.id);
+      const live: DirectRequirementStage = item ? getLiveStage(project, item, agentSession).key : 'removed';
+      entries.push({ id: req.id, number: req.number, stage: live, recordedStage: req.stage });
+    }
+    return entries;
+  }, [messages, project, agentSession]);
+
+  useEffect(() => {
+    if (!ready || !directStageEntries.length) return;
+    let needsBaseline = false;
+    const changedIds: string[] = [];
+    for (const entry of directStageEntries) {
+      if (!entry.recordedStage) needsBaseline = true;
+      else if (entry.recordedStage !== entry.stage) changedIds.push(entry.id);
+    }
+    if (!needsBaseline && !changedIds.length) return;
+
+    const now = new Date().toISOString();
+    const changedSet = new Set(changedIds);
+    edit(current => {
+      const kept: Message[] = [];
+      const bumped: Message[] = [];
+      for (const msg of current.messages) {
+        const req = msg.directRequirement;
+        if (!req) {
+          kept.push(msg);
+          continue;
+        }
+        const item = project.items.find(entry => entry.id === req.id);
+        const live: DirectRequirementStage = item ? getLiveStage(project, item, agentSession).key : 'removed';
+        if (!req.stage) {
+          kept.push({ ...msg, directRequirement: { ...req, stage: live } });
+        } else if (changedSet.has(req.id) && req.stage !== live) {
+          bumped.push({
+            ...msg,
+            directRequirement: {
+              ...req,
+              previousStage: req.stage,
+              stage: live,
+              updatedAt: now,
+            },
+          });
+        } else {
+          kept.push(msg);
+        }
+      }
+      if (!bumped.length && !needsBaseline) return {};
+      return { messages: [...kept, ...bumped] };
+    });
+
+    if (changedIds.length) {
+      setBumpSeq(v => v + 1);
+      flashRequirementCards(changedIds);
+    }
+  }, [ready, directStageEntries, project, agentSession, flashRequirementCards]);
+
+  const directSummaryGroups = useMemo(() => {
+    const grouped = new Map<DirectRequirementStage, string[]>();
+    for (const entry of directStageEntries) {
+      const list = grouped.get(entry.stage);
+      if (list) list.push(entry.id);
+      else grouped.set(entry.stage, [entry.id]);
+    }
+    return DIRECT_STAGE_ORDER
+      .map(stage => ({ stage, ids: grouped.get(stage) || [] }))
+      .filter(group => group.ids.length > 0);
+  }, [directStageEntries]);
+
+  function jumpToDirectStage(stage: DirectRequirementStage, ids: string[]) {
+    if (!ids.length) return;
+    const prevIdx = summaryCursorRef.current[stage] ?? -1;
+    // 从最新（底部）向更早依次循环定位，方便快速查看该状态下的全部需求
+    const ordered = [...ids].reverse();
+    const nextIdx = (prevIdx + 1) % ordered.length;
+    summaryCursorRef.current[stage] = nextIdx;
+    const targetId = ordered[nextIdx];
+    const node = historyRef.current?.querySelector<HTMLElement>(`[data-direct-req-id="${CSS.escape(targetId)}"]`);
+    if (node) {
+      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      flashRequirementCards([targetId], 1800);
+    }
+  }
+
+  function submittedCard(
+    id: string,
+    number: string,
+    key = id,
+    meta?: { direct?: boolean; previousStage?: DirectRequirementStage; updatedAt?: string; recentlyUpdated?: boolean }
+  ) {
     const item = project.items.find(entry => entry.id === id);
-    if (!item) return <span key={key} className="muted">{number} 已移出当前项目或删除</span>;
-    return <SubmittedChatRequirement key={key} item={item} stage={getLiveStage(project, item, agentSession)} busy={busy}
-      onLocate={() => locateFlowItem(id)} onDelete={() => onRequestDelete(item)}
+    if (!item) {
+      return <div
+        key={key}
+        className={`chat-req-item submitted chat-submitted-requirement stage-removed${meta?.direct ? ' is-direct' : ''}${meta?.recentlyUpdated ? ' is-updated' : ''}`}
+        data-stage="removed"
+      >
+        <div className="chat-submitted-line">
+          <span className="chat-req-stage-badge stage-removed">
+            <StageStatusIcon stage="removed" size={12} />
+            <span>已删除</span>
+          </span>
+          <code className="chat-req-number">{number}</code>
+          <span className="chat-req-removed-text">{number} 已移出当前项目或删除</span>
+        </div>
+      </div>;
+    }
+    const stage = getLiveStage(project, item, agentSession);
+    const agentLabel = stage.key === 'executing' ? getExecutingAgentLabel(project, item, agentSession) : '';
+    return <SubmittedChatRequirement key={key} item={item} stage={stage} agentLabel={agentLabel}
+      previousStage={meta?.previousStage} updatedAt={meta?.updatedAt} recentlyUpdated={meta?.recentlyUpdated} direct={meta?.direct}
+      busy={busy} onLocate={() => locateFlowItem(id)} onDelete={() => onRequestDelete(item)}
       onSchedule={() => void onScheduleItems([id])} onRevert={() => onRevertItem(item)} />;
   }
 
@@ -1014,7 +1241,7 @@ function ChatModeSession({
     if (!terminalExpanded && historyRef.current && followRef.current) {
       historyRef.current.scrollTop = historyRef.current.scrollHeight;
     }
-  }, [messages.length, sending, progress.reasoning, progress.reply, terminalExpanded]);
+  }, [messages.length, bumpSeq, sending, progress.reasoning, progress.reply, terminalExpanded]);
 
   // 输入框自适应高度
   useLayoutEffect(() => {
@@ -1431,9 +1658,10 @@ function ChatModeSession({
     if (!canCreate) return;
     const item = await onCreateItem(input.trim(), images);
     if (!item || !activeRef.current) return;
+    const now = new Date().toISOString();
     const receipt: Message = {
-      role: 'user', time: new Date().toISOString(), content: item.body,
-      directRequirement: { id: item.id, number: item.number },
+      role: 'user', time: now, content: item.body,
+      directRequirement: { id: item.id, number: item.number, stage: 'pool', updatedAt: now },
     };
     followRef.current = true;
     edit(current => ({
@@ -1444,6 +1672,7 @@ function ChatModeSession({
     setAtMention(null);
     setSlashQuery(null);
     setHighlightItemId(item.id);
+    flashRequirementCards([item.id], 1600);
     notify(`已创建需求：${item.number}`);
   }
 
@@ -1699,6 +1928,107 @@ function ChatModeSession({
           <ChatHistoryDrawer projectId={project.id} onClose={() => setShowHistory(false)} />
         ) : (
           <>
+            <section className={`chat-project-pin${pinCollapsed ? ' collapsed' : ''}`} aria-label="项目背景与信息">
+              <div className="chat-project-pin-top">
+                <div className="chat-project-pin-title">
+                  <strong title={project.name}>{project.name}</strong>
+                  <span className="chat-project-pin-ver" title={`项目引导词版本 v${project.guideVersion}`}>v{project.guideVersion}</span>
+                  <div className="chat-project-pin-flags">
+                    {project.guidance && (
+                      <button type="button" className="chat-project-flag on" title={`项目引导词：${project.guidance}`} onClick={onOpenProjectSettings}>
+                        <Check size={11} />引导词
+                      </button>
+                    )}
+                    {project.deliveryGuidance && (
+                      <button type="button" className="chat-project-flag on" title={`交付引导：${project.deliveryGuidance}`} onClick={onOpenProjectSettings}>
+                        <Check size={11} />引导交付
+                      </button>
+                    )}
+                    {project.contextRules && onOpenProjectRules && (
+                      <button type="button" className="chat-project-flag action" title="查看自动生成的项目守则" onClick={onOpenProjectRules}>
+                        <FileText size={11} />守则
+                      </button>
+                    )}
+                    {project.serverAgent && (
+                      <span className="chat-project-flag on" title="已关联远程 Server Agent">远程同步</span>
+                    )}
+                  </div>
+                </div>
+                <div className="chat-project-pin-tools">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="项目设置"
+                    title="项目与交付设置"
+                    onClick={onOpenProjectSettings}
+                  >
+                    <Settings size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm plain chat-project-pin-toggle"
+                    aria-expanded={!pinCollapsed}
+                    aria-label={pinCollapsed ? '展开项目背景' : '收起项目背景'}
+                    onClick={() => setPinCollapsed(v => !v)}
+                  >
+                    <ChevronDown size={12} className={pinCollapsed ? 'folded' : ''} />
+                    <span>{pinCollapsed ? '展开' : '收起'}</span>
+                  </button>
+                </div>
+              </div>
+              {!pinCollapsed && (
+                <div className="chat-project-pin-body">
+                  {editingDesc ? (
+                    <form
+                      className="chat-project-desc-form"
+                      onSubmit={async e => {
+                        e.preventDefault();
+                        if (savingDesc) return;
+                        setSavingDesc(true);
+                        try {
+                          if (await onSaveProjectDescription(descDraft)) setEditingDesc(false);
+                        } finally {
+                          setSavingDesc(false);
+                        }
+                      }}
+                    >
+                      <textarea
+                        autoFocus
+                        className="field"
+                        aria-label="项目背景"
+                        rows={2}
+                        value={descDraft}
+                        onChange={e => setDescDraft(e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Escape') setEditingDesc(false); }}
+                      />
+                      <div className="chat-project-desc-actions">
+                        <button type="submit" className="btn sm primary" disabled={busy || savingDesc}>{savingDesc ? '保存中…' : '保存背景'}</button>
+                        <button type="button" className="btn sm" disabled={savingDesc} onClick={() => setEditingDesc(false)}>取消</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      className={`chat-project-pin-desc${project.description ? '' : ' empty'}`}
+                      title={project.description ? `${project.description}\n（点击编辑项目背景）` : '点击添加项目背景、技术栈与运行方式'}
+                      onClick={() => { setDescDraft(project.description || ''); setEditingDesc(true); }}
+                    >
+                      {project.description || '点击添加项目背景、技术栈与运行方式'}
+                    </button>
+                  )}
+                  <div className="chat-project-pin-meta">
+                    {project.dir && (
+                      <span className="chat-project-pin-dir" title={project.dir}>
+                        <FolderOpen size={12} />
+                        <span>{project.dir}</span>
+                      </span>
+                    )}
+                    <span className="chat-project-pin-count">需求 {project.items.length} 条</span>
+                  </div>
+                </div>
+              )}
+            </section>
+
             <div
               className="chat-feed"
               ref={historyRef}
@@ -1720,12 +2050,41 @@ function ChatModeSession({
                 </div>
               )}
 
+              {directStageEntries.length >= 2 && (
+                <div className="chat-direct-summary" role="navigation" aria-label="聊天区需求状态概览">
+                  <span className="chat-direct-summary-label">会话需求</span>
+                  {directSummaryGroups.map(({ stage, ids }) => (
+                    <button
+                      key={stage}
+                      type="button"
+                      className={`chat-direct-summary-pill stage-${stage}`}
+                      title={`点击在聊天区定位「${DIRECT_STAGE_LABELS[stage]}」需求（共 ${ids.length} 条）`}
+                      onClick={() => jumpToDirectStage(stage, ids)}
+                    >
+                      <StageStatusIcon stage={stage} size={11} />
+                      <span>{DIRECT_STAGE_LABELS[stage]}</span>
+                      <strong>{ids.length}</strong>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {conversation.map((message, msgIdx) => {
                 if (message.directRequirement) {
-                  const { id, number } = message.directRequirement;
+                  const { id, number, previousStage, updatedAt } = message.directRequirement;
                   return (
-                    <article key={msgIdx} className="chat-msg chat-direct-requirement" aria-label="已创建的需求">
-                      {submittedCard(id, number)}
+                    <article
+                      key={`direct-${id}`}
+                      data-direct-req-id={id}
+                      className="chat-msg chat-direct-requirement"
+                      aria-label="已创建的需求"
+                    >
+                      {submittedCard(id, number, id, {
+                        direct: true,
+                        previousStage,
+                        updatedAt,
+                        recentlyUpdated: updatedReqIds.has(id),
+                      })}
                     </article>
                   );
                 }
@@ -2691,11 +3050,15 @@ function ChatModeSession({
           highlight={highlight}
           onClearHighlight={clearHighlight}
           onMoveItem={onMoveItem}
+          onDeferItem={onDeferItem}
           onRequestDelete={onRequestDelete}
           onReview={onReview}
           onOpenDetail={onOpenDetail}
           onOpenEditModal={onOpenEditModal}
           onScheduleItems={onScheduleItems}
+          scheduleStale={scheduleStale}
+          canRescheduleStale={canRescheduleStale}
+          onRescheduleStale={onRescheduleStale}
           onSubmitVerify={onSubmitVerify}
           onRevertItem={onRevertItem}
           onRevertItems={onRevertItems}

@@ -47,10 +47,17 @@ export type ChatPublishAction = {
 /** REQ-319：本轮回复实际使用的模型供应商与模型。 */
 export type ChatModelInfo = { provider: string; model: string; kind?: 'api' | 'cli'; host?: string; reasoningEffort?: string };
 export const chatModelLabel = (info: ChatModelInfo) => [info.provider, info.model].filter(Boolean).join(' / ') + (info.reasoningEffort ? ` · ${info.reasoningEffort}` : '');
+export type DirectRequirementStage = 'pool' | 'schedule' | 'executing' | 'pending_verification' | 'archived' | 'removed';
 export type ChatMessage = {
   role: 'user' | 'assistant'; content: string; time?: string; images?: ChatImage[]; reasoning?: string; model?: ChatModelInfo;
   toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft; candidateId?: string; revisionId?: string; proposal?: boolean }[];
-  directRequirement?: { id: string; number: string };
+  directRequirement?: {
+    id: string;
+    number: string;
+    stage?: DirectRequirementStage;
+    previousStage?: DirectRequirementStage;
+    updatedAt?: string;
+  };
   poolActions?: ChatPoolAction[];
   publishAction?: ChatPublishAction;
   promptTemplate?: { id: string; name: string; content: string; saved?: boolean };

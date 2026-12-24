@@ -12,8 +12,8 @@ import { bridge, type PublishSession, type ServerAgentEntry } from './api';
 import { getPublishVersionBaseline, publishProject, publishVersionKey, savePublishVersionBaseline } from './publish';
 import { AgentTerminal, PublishTerminal, useTerminalSetting, agentNeedsInput } from './publish-terminal';
 import {
-  Check, ChevronDown, Download, FileText, Folder, FolderOpen, HelpCircle, History,
-  Layers, Maximize2, MessageSquare, Play, Plus, RefreshCw, Rocket, Search, Server, Terminal, Trash, X, ImageIcon, Settings, EyeOff, BarChart
+  Check, ChevronDown, Download, FileText, Folder, FolderOpen, GitBranch, HelpCircle, History,
+  Layers, Maximize2, MessageSquare, Play, Plus, RefreshCw, Rocket, Search, Server, ShieldAlert, Terminal, Trash, X, ImageIcon, Settings, EyeOff, BarChart
 } from './icons';
 import { HelpOverlay } from './help';
 import { UpdateButton } from './update';
@@ -2022,9 +2022,17 @@ export default function App() {
             onDeleteItem={deleteChatRequirement}
             onOpenSettings={() => { setSettingsTab('ai'); setMode('SETTINGS'); }}
             onOpenProjectSettings={() => openProjectGuide()}
+            onSaveProjectDescription={async nextDesc => !!(await act({ op: 'projectDescription', description: nextDesc }))}
+            onOpenProjectRules={p.contextRules ? () => setRulesOpen(true) : undefined}
             onOpenDetail={item => { setEditing(item); setModal('detail'); }}
             onOpenEditModal={item => edit(item)}
             onMoveItem={openMoveItem}
+            onDeferItem={async item => {
+              if (await act({ op: 'deferItem', id: item.id, deferred: !item.deferred }, true)) {
+                if (!item.deferred) setSelected(ids => ids.filter(id => id !== item.id));
+                notify(item.deferred ? '已取消延迟' : '已延迟，全选时将跳过');
+              }
+            }}
             onRequestDelete={item => { setEditing(item); setModal('deleteItem'); }}
             onReview={items => {
               setReviewTotal(items.length);
@@ -2050,6 +2058,9 @@ export default function App() {
               return true;
             }}
             onScheduleItems={ids => generate(ids)}
+            scheduleStale={stale}
+            canRescheduleStale={rescheduleTargets.length > 0}
+            onRescheduleStale={() => void rescheduleStale()}
             onSubmitVerify={item => void submitItem(item)}
             onRevertItem={item => void revertItem(item)}
             onRevertItems={items => setChatBatchConfirm({ action: '退回', project: p.id, items })}
@@ -2674,11 +2685,12 @@ export default function App() {
       {deleteRulesConfirm && modal === 'guide' && p && <div className="overlay" style={{ zIndex: 70 }}><div className="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-rules-title"><div className="dialog-head"><h3 id="delete-rules-title">删除项目守则？</h3></div><p>删除后，守则将不再加入后续排期 Prompt。关联的上下文文档保留，可在此重新生成守则。</p><div className="dialog-actions"><button className="btn" disabled={busy} onClick={() => setDeleteRulesConfirm(false)}>取消</button><button className="btn danger" disabled={busy} onClick={async () => { if (await act({ op: 'guidance', text: p.guidance, contextRulesDisabled: true }, true)) setDeleteRulesConfirm(false); }}>确认删除</button></div></div></div>}
       {modal && (
         <div className="overlay" role="dialog" onClick={(e) => { if (e.target === e.currentTarget) void closeModal(); }}>
-          <div key={modal === 'review' ? editing?.id : modal} className={'dialog' + (modal === 'item' ? ' requirement-dialog' : modal === 'guide' ? ' settings-dialog project-guide-dialog' : '')}>
+          <div key={modal === 'review' ? editing?.id : modal} className={'dialog' + (modal === 'item' ? ' requirement-dialog' : modal === 'guide' ? ' settings-dialog project-guide-dialog' : modal === 'review' ? ' review-dialog' : '')}>
             <div className="dialog-head">
               <div>
                 <h3>{({ item: editing ? '编辑需求' : '记录新需求', project: '创建项目', guide: '项目与交付设置', review: `审阅 ${reviewTotal - reviewIds.length + 1}/${reviewTotal} · ${editing?.number}${editing?.title ? ' · ' + editing.title : ''}`, detail: editing ? (editing.title ? editing.number + ' · ' + editing.title : editing.number) : '', verify: editing ? '未通过退回 · ' + (editing.title ? editing.number + ' · ' + editing.title : editing.number) : '记录未通过的问题', regress: editing ? '重新打开 · ' + (editing.title ? editing.number + ' · ' + editing.title : editing.number) : '重新打开归档需求', deleteProject: '删除项目', deleteFolder: '删除文件夹', moveItem: '迁移需求', deleteItem: '删除需求' } as any)[modal]}</h3>
                 <p>{modal === 'item' ? editing ? '标题与验收条件选填；已有需求编辑后自动保存。' : '关闭窗口会保留当前项目草稿；点击保存需求后加入需求池。'
+                  : modal === 'review' ? '核对实现说明与变更文件；通过将直接归档，未通过可填写问题退回。'
                   : modal === 'verify' ? '未通过的内容会显示在需求卡片中，并带入下一轮 Prompt。'
                   : modal === 'deleteProject' ? '删除会一并移除该项目全部需求、批次与历史，且不可恢复。'
                   : modal === 'deleteFolder' ? '文件夹会被移除，其中的项目自动迁移到 default，需求不受影响。'
@@ -2952,16 +2964,117 @@ export default function App() {
               </>
             )}
 
-            {(modal === 'detail' || modal === 'review') && editing && (
-              <div key={editing.id} className={modal === 'review' ? 'review-content' : undefined}>
+            {modal === 'review' && editing && (() => {
+              const reviewFailures = unresolvedFailures(editing).slice().reverse();
+              const canDiff = !!p?.dir && !isSSH(p.dir);
+              return (
+                <div key={editing.id} className="review-content">
+                  <div className="review-meta-bar">
+                    <span className={'badge ' + editing.type}>{labels[editing.type]}</span>
+                    <span className="priority">{editing.priority}</span>
+                    <span className={'status ' + editing.status}>{labels[editing.status]}</span>
+                    <span className="revision">v{editing.version}</span>
+                    {editing.link && <a className="review-link" href={editing.link} target="_blank" rel="noreferrer">{editing.link}</a>}
+                  </div>
+
+                  <VerificationVersions item={editing} />
+
+                  {reviewFailures.length > 0 && (
+                    <section className="review-returned-issues" role="region" aria-label="回退待核对问题">
+                      <div className="review-returned-head">
+                        <strong><ShieldAlert size={15} />回退后需重点核对（{reviewFailures.length} 项）</strong>
+                        <span className="review-returned-tip">请逐项确认本次实现已解决</span>
+                      </div>
+                      <div className="review-returned-list">
+                        {reviewFailures.map((f, idx) => (
+                          <div key={idx} className={'review-returned-item' + (f.current ? ' is-current' : '')}>
+                            <div className="review-returned-item-head">
+                              <span className={'review-returned-tag' + (f.current ? ' current' : '')}>
+                                {f.current ? '回退新问题' : '此前未修复'}
+                              </span>
+                              {f.time && <time dateTime={f.time}>{new Date(f.time).toLocaleString('zh-CN')}</time>}
+                            </div>
+                            <p>{f.note}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  <section className="review-section">
+                    <h4 className="review-section-title">需求说明</h4>
+                    <p className="detail-body">{editing.body || '暂无详细说明'}</p>
+                    {!!editing.attachments?.length && (
+                      <div className="attachment-grid">
+                        {editing.attachments.map((a) => (
+                          <figure key={a.id}><AttachmentImage attachment={a} alt={a.label} /><figcaption>{a.label} · {a.name}</figcaption></figure>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  {!!editing.criteria?.length && (
+                    <section className="review-section">
+                      <h4 className="review-section-title">验收条件</h4>
+                      <div className="criteria review-criteria" tabIndex={0} role="region" aria-label="验收条件">
+                        {editing.criteria.map((c, idx) => <p key={idx}><Check size={13} /><span>{c}</span></p>)}
+                      </div>
+                    </section>
+                  )}
+
+                  {editing.completionNote && editing.completionNoteVersion === editing.version && (
+                    <section className="review-section review-completion">
+                      <h4 className="review-section-title">开发完成说明</h4>
+                      <p className="review-completion-body" tabIndex={0}>{editing.completionNote}</p>
+                    </section>
+                  )}
+
+                  <details className="review-history">
+                    <summary>操作与验证历史（{editing.history.length} 条）</summary>
+                    <div className="history-list">
+                      {editing.history.map((h: any, n: number) => (
+                        <div className="history-entry" key={n}>
+                          <strong>{h.event}</strong>
+                          <small>{new Date(h.time).toLocaleString('zh-CN')}</small>
+                          <p>{[h.note, h.link, h.reason].filter(Boolean).join(' · ')}</p>
+                          {h.snapshot && (
+                            <details><summary>历史内容</summary>
+                              <pre>{h.snapshot.title + '\n' + h.snapshot.body + '\n' + (h.snapshot.criteria || []).join('\n')}</pre>
+                            </details>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+
+                  <div className="editor-footer review-footer">
+                    <div className="review-footer-left">
+                      <button type="button" className="btn" disabled={busy} title="保留待验证状态" onClick={() => showReview(reviewIds.slice(1), p)}>下一个</button>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={!canDiff}
+                        title={canDiff ? '对比当前工作区与 Git 变更文件' : '请先关联本地项目目录'}
+                        onClick={() => setDiffOpen(true)}
+                      >
+                        <GitBranch size={14} />文件对比
+                      </button>
+                    </div>
+                    <div className="review-footer-right">
+                      <button type="button" className="btn" disabled={busy} onClick={() => openReturnDialog(editing, 'verify')}>回退</button>
+                      <button type="button" className="btn primary" disabled={busy} onClick={() => void recordPass(editing)}>通过</button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {modal === 'detail' && editing && (
+              <div key={editing.id}>
                 <p className="detail-body">{editing.body}</p><div className="attachment-grid">{editing.attachments?.map((a) => <figure key={a.id}><AttachmentImage attachment={a} alt={a.label} /><figcaption>{a.label} · {a.name}</figcaption></figure>)}</div>
                 <p className="detail-meta">{labels[editing.type]} · {editing.priority} · 状态：{labels[editing.status]} · 版本 v{editing.version}</p>
                 {editing.archived && <p className="detail-meta">归档时间：{archivedDate(editing)}</p>}
                 {editing.link && <p className="detail-meta">实现关联：<a href={editing.link} target="_blank" rel="noreferrer">{editing.link}</a></p>}
-                {modal === 'review' && !!editing.criteria?.length && <p className="detail-body">验收条件{'\n'}{editing.criteria.join('\n')}</p>}
-                {modal === 'review' && editing.completionNote && editing.completionNoteVersion === editing.version && (
-                  <div className="completion-note"><strong>开发完成说明</strong><p tabIndex={0}>{editing.completionNote}</p></div>
-                )}
                 <h4 className="modal-section">操作与验证历史</h4>
                 <div className="history-list">
                   {editing.history.map((h: any, n: number) => (
@@ -2977,13 +3090,7 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-                {modal === 'review' ? (
-                  <div className="editor-footer">
-                    <button className="btn" disabled={busy} title="保留待验证状态" onClick={() => showReview(reviewIds.slice(1), p)}>下一个</button>
-                    <button className="btn" disabled={busy} onClick={() => openReturnDialog(editing, 'verify')}>回退</button>
-                    <button className="btn primary" disabled={busy} onClick={() => void recordPass(editing)}>通过</button>
-                  </div>
-                ) : !editing.archived && editing.status !== 'in_progress' && (
+                {!editing.archived && editing.status !== 'in_progress' && (
                   <button className="btn secondary" disabled={busy}
                     onClick={async () => { if (await act({ op: 'archive', id: editing.id })) setModal(''); }}>
                     归档需求（保留历史快照）

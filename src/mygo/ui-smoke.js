@@ -464,6 +464,21 @@
     await waitFor(() => !document.querySelector('.dialog') && document.querySelector('.stage-verify .chat-flow-count')?.textContent === '0');
     const after = (await window.reqflow.getWorkspace()).state.projects.find(p => p.id === completionProject.id);
     checks.chatBatchVerify = { ok: !!after.items.find(i => i.id === reviewItem(1).id)?.archived };
+    // REQ-451：待验证卡片同行显示验证版本，窄面板下不产生新的换行
+    filterReview('完成说明UI检查');
+    const panel = document.querySelector('.chat-flow-panel');
+    panel.style.width = '290px';
+    await waitFor(() => !!document.querySelector('.stage-verify .chat-flow-card .chat-flow-ver'));
+    const verifyCard = document.querySelector('.stage-verify .chat-flow-card');
+    const verifyTop = verifyCard.querySelector('.chat-flow-card-top');
+    const verifyCode = verifyTop.querySelector('code');
+    const verifyVer = verifyTop.querySelector('.chat-flow-ver');
+    checks.chatVerifyVersion = {
+      ok: verifyVer.textContent.includes('v3.0.0') && verifyTop.scrollWidth <= verifyTop.clientWidth + 1 &&
+        Math.abs(verifyVer.getBoundingClientRect().top - verifyCode.getBoundingClientRect().top) < 3,
+      text: verifyVer.textContent,
+    };
+    panel.style.width = '';
     filterReview('');
   }
 
@@ -490,12 +505,44 @@
     await waitFor(() => !input.value && findCard(title));
     const receipt = () => [...document.querySelectorAll('.chat-direct-requirement')].find(el => el.textContent.includes(title));
     const card = findCard(title);
-    checks.chatEnter = { ok: ignored && !!action(receipt(), '删除') && singleRow(card) && !!action(card, '删除') };
+    const poolBox = receipt().querySelector('.chat-submitted-requirement');
+    const poolBorder = getComputedStyle(poolBox).borderLeftColor;
+    const poolStageOk = poolBox?.dataset.stage === 'pool' && !!poolBox.querySelector('.chat-req-stage-badge.stage-pool svg');
+    checks.chatEnter = { ok: ignored && poolStageOk && !!action(receipt(), '删除') && singleRow(card) && !!action(card, '删除') };
+    // REQ-452：聊天区顶部钉住项目背景与信息栏，支持收起/展开
+    const pin = document.querySelector('.chat-project-pin');
+    const feedRect = document.querySelector('.chat-feed').getBoundingClientRect();
+    const pinAboveFeed = !!pin && pin.getBoundingClientRect().bottom <= feedRect.top + 2 && !document.querySelector('.chat-pane-head');
+    await click(pin.querySelector('.chat-project-pin-toggle'));
+    const pinCollapsedOk = !pin.querySelector('.chat-project-pin-body');
+    await click(pin.querySelector('.chat-project-pin-toggle'));
+    await waitFor(() => !!pin.querySelector('.chat-project-pin-body'));
+    checks.chatProjectPin = { ok: pinAboveFeed && pinCollapsedOk && !!pin.querySelector('.chat-project-pin-desc') };
+    // REQ-450：聊天模式需求池支持延迟与取消延迟，且窄面板保持单行操作区
+    await click(action(card, '延迟'));
+    await waitFor(() => !!action(findCard(title), '取消延迟'));
+    const deferredSingleRow = singleRow(findCard(title)) && findCard(title).textContent.includes('延迟');
+    await click(action(findCard(title), '取消延迟'));
+    await waitFor(() => !!action(findCard(title), '延迟'));
+    checks.chatPoolDefer = { ok: deferredSingleRow && !!action(findCard(title), '延迟') };
     await click(action(receipt(), '排期'));
-    await waitFor(() => action(receipt(), '退回需求池'));
+    await waitFor(() => action(receipt(), '退回需求池') && receipt()?.querySelector('.chat-req-status-trail')?.textContent.includes('需求池 → 排期表'));
+    const schedBox = receipt().querySelector('.chat-submitted-requirement');
+    const schedBorder = getComputedStyle(schedBox).borderLeftColor;
+    const schedStageOk = schedBox?.dataset.stage === 'schedule' && !!schedBox.querySelector('.chat-req-stage-badge.stage-schedule svg') &&
+      schedBorder !== poolBorder && !!receipt().querySelector('.chat-req-status-trail')?.textContent.includes('需求池 → 排期表');
     await click(receipt().querySelector('.chat-req-item-title'));
     await waitFor(() => findCard(title) && action(findCard(title), '提交验证')?.disabled === false);
     checks.chatScheduleRow = { ok: singleRow(findCard(title)) && !!action(findCard(title), '详情') };
+    // REQ-448：引导词变化后排期表展示过期警告并支持一键重新排期
+    const wsBeforeGuide = await window.reqflow.getWorkspace();
+    const guideRes = await window.reqflow.apply({ op: 'guidance', project: completionProject.id, text: '触发排期过期提示检查', expectedVersion: wsBeforeGuide.version });
+    await click(document.querySelector('[aria-label="刷新数据"]'));
+    await waitFor(() => !!panel.querySelector('.stage-schedule .chat-flow-stale-warning button'));
+    const staleWarnVisible = !!panel.querySelector('.stage-schedule .chat-flow-stale-warning')?.textContent.includes('重新排期');
+    await click(panel.querySelector('.stage-schedule .chat-flow-stale-warning button'));
+    await waitFor(() => !panel.querySelector('.stage-schedule .chat-flow-stale-warning'));
+    checks.chatScheduleStale = { ok: !!guideRes?.ok && staleWarnVisible && !panel.querySelector('.stage-schedule .chat-flow-stale-warning') };
     const bar = panel.querySelector('.stage-schedule .chat-flow-stage-body > .chat-flow-batch-bar:first-child');
     const waiting = findCard(title).querySelector('.chat-flow-check');
     const running = panel.querySelector('.stage-schedule [aria-label^="选择释放"]');
@@ -522,13 +569,69 @@
     type('确认删除检查');
     enter({});
     await waitFor(() => findCard('确认删除检查'));
+    // REQ-447：多条直接需求时展示状态概览条；早先需求状态更新后自动移至聊天区底部并同步配色/图标/变更轨迹
+    const summaryBefore = document.querySelector('.chat-direct-summary');
+    const hasSummaryPills = !!summaryBefore?.querySelector('.chat-direct-summary-pill.stage-schedule svg') &&
+      !!summaryBefore?.querySelector('.chat-direct-summary-pill.stage-pool svg');
+    const beforeLastIsSecond = [...document.querySelectorAll('.chat-direct-requirement')].at(-1)?.textContent.includes('确认删除检查');
+    await click(action(receipt(), '退回需求池'));
+    await waitFor(() => receipt()?.querySelector('.chat-submitted-requirement')?.dataset.stage === 'pool' &&
+      [...document.querySelectorAll('.chat-direct-requirement')].at(-1)?.textContent.includes(title));
+    const movedToBottom = [...document.querySelectorAll('.chat-direct-requirement')].at(-1)?.textContent.includes(title);
+    const revertTrailOk = !!receipt().querySelector('.chat-req-status-trail')?.textContent.includes('排期表 → 需求池');
+    await click(document.querySelector('.chat-direct-summary-pill.stage-pool'));
+    checks.chatDirectStatus = {
+      ok: schedStageOk && hasSummaryPills && beforeLastIsSecond && movedToBottom && revertTrailOk,
+      schedStageOk, hasSummaryPills, beforeLastIsSecond, movedToBottom, revertTrailOk, poolBorder, schedBorder,
+    };
     const remove = () => action([...document.querySelectorAll('.chat-direct-requirement')].find(el => el.textContent.includes('确认删除检查')), '删除');
     await click(remove());
     await click(document.querySelector('.dialog .card-actions button[type="button"]'));
     await click(remove());
     await click(button('确认删除'));
     await waitFor(() => !findCard('确认删除检查') && !document.querySelector('.dialog'));
-    checks.chatDelete = { ok: document.querySelector('.chat-feed').textContent.includes('已移出当前项目或删除') };
+    checks.chatDelete = { ok: document.querySelector('.chat-feed').textContent.includes('已移出当前项目或删除') &&
+      !!document.querySelector('.chat-direct-requirement .stage-removed svg') };
+    // REQ-449：审阅中提供文件对比按钮，并突出显示回退后的新问题
+    await click(action(receipt(), '排期'));
+    await waitFor(() => action(receipt(), '退回需求池'));
+    await click(receipt().querySelector('.chat-req-item-title'));
+    await waitFor(() => findCard(title) && action(findCard(title), '提交验证'));
+    await click(action(findCard(title), '提交验证'));
+    await click(button('确认已完成，提交验证'));
+    await waitFor(() => !document.querySelector('.dialog'));
+    const verifyHeadBtn = () => [...document.querySelectorAll('.stage-verify button')].find(el => el.textContent === '审阅');
+    const flowSearch = document.querySelector('.chat-flow-search input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(flowSearch, title);
+    flowSearch.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => !!verifyHeadBtn());
+    await click(verifyHeadBtn());
+    await waitFor(() => !!document.querySelector('.review-dialog'));
+    await click([...document.querySelectorAll('.review-dialog button')].find(el => el.textContent === '回退'));
+    const noteBox = document.querySelector('.dialog textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(noteBox, '回退后新问题高亮验证');
+    noteBox.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 40));
+    await click(button('退回排期表'));
+    await waitFor(() => !document.querySelector('.dialog'));
+    await click(receipt().querySelector('.chat-req-item-title'));
+    await waitFor(() => findCard(title) && action(findCard(title), '提交验证'));
+    await click(action(findCard(title), '提交验证'));
+    await click(button('确认已完成，提交验证'));
+    await waitFor(() => !document.querySelector('.dialog') && !!verifyHeadBtn());
+    await click(verifyHeadBtn());
+    await waitFor(() => !!document.querySelector('.review-dialog .review-returned-issues'));
+    const diffBtn = [...document.querySelectorAll('.review-dialog button')].find(el => el.textContent === '文件对比');
+    const returnedTag = document.querySelector('.review-returned-tag.current')?.textContent;
+    const returnedText = document.querySelector('.review-returned-issues')?.textContent || '';
+    checks.chatReviewDiffAndIssues = {
+      ok: !!diffBtn && returnedTag === '回退新问题' && returnedText.includes('回退后新问题高亮验证'),
+      hasDiffBtn: !!diffBtn, returnedTag,
+    };
+    await click(document.querySelector('.review-dialog [aria-label="关闭"]'));
+    await waitFor(() => !document.querySelector('.dialog'));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(flowSearch, '');
+    flowSearch.dispatchEvent(new Event('input', { bubbles: true }));
     panel.style.width = '';
   }
 
@@ -980,6 +1083,19 @@
     await click([...document.querySelectorAll('.sidebar-project-menu button')].find(el => el.textContent === '项目设置'));
     checks.chatProjectSettings = { ok: !!document.querySelector('.project-guide-dialog') && !document.querySelector('.chat-flow-tools [aria-label="项目设置"]') };
     await click(document.querySelector('.project-guide-dialog [aria-label="关闭"]'));
+    const idleProject = (await window.reqflow.getWorkspace()).state.projects.find(p => p.name === '聊天测试');
+    if (idleProject) {
+      await click(document.querySelector(`.side-project[data-project-id="${idleProject.id}"]`));
+      await waitFor(() => document.querySelector('.chat-project-pin-title strong')?.textContent === '聊天测试');
+      await click(document.querySelector('.chat-project-pin-desc'));
+      const descArea = document.querySelector('.chat-project-pin textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(descArea, '钉住区域项目背景检查');
+      descArea.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      await click(button('保存背景'));
+      await waitFor(() => document.querySelector('.chat-project-pin-desc')?.textContent === '钉住区域项目背景检查');
+      checks.chatProjectPin.edited = true;
+    }
     const target = (await window.reqflow.getWorkspace()).state.projects.find(p => p.name === '发布终端UI检查');
     await click(document.querySelector(`.side-project[data-project-id="${target.id}"]`));
     await waitFor(() => document.querySelector('.chat-flow-publish-btn'));

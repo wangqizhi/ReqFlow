@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  activeAIExecution, compareArchivedItems, pendingVerificationPublished, scheduledBatch, unresolvedFailures,
+  activeAIExecution, compareArchivedItems, pendingVerificationPublished, scheduledBatch, unresolvedFailures, versionComponents,
   type Item, type Project
 } from '../core/domain';
 import { localDate } from '../core/dates';
 import { canResumeAgent, executionDuration, itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
 import { agentName } from './assignment';
-import { Check, ChevronDown, Copy, Trash, Play, RefreshCw, Rocket, Search, Terminal, X } from './icons';
+import { Check, ChevronDown, Copy, Trash, Play, RefreshCw, Rocket, Search, ShieldAlert, Terminal, X } from './icons';
 
 const TYPE_LABELS: Record<string, string> = {
   feature: '新需求',
@@ -30,11 +30,15 @@ export interface ChatFlowPanelProps {
   highlight?: { id: string };
   onClearHighlight?: () => void;
   onMoveItem(item: Item): void;
+  onDeferItem(item: Item): void;
   onRequestDelete(item: Item): void;
   onReview(items: Item[]): void;
   onOpenDetail(item: Item): void;
   onOpenEditModal(item: Item): void;
   onScheduleItems(ids: string[]): Promise<boolean> | void;
+  scheduleStale?: boolean;
+  canRescheduleStale?: boolean;
+  onRescheduleStale?(): void;
   onSubmitVerify(item: Item): void;
   onRevertItem(item: Item): void;
   onRevertItems(items: Item[]): void;
@@ -57,6 +61,35 @@ export interface ChatFlowPanelProps {
 function archivedDate(item: Item) {
   const time = item.history.find(entry => entry.event === '归档')?.time;
   return time && Number.isFinite(Date.parse(time)) ? localDate(new Date(time)) : '';
+}
+
+function compactVerifyVersion(item: Item): { text: string; title: string; missing: boolean } {
+  const components = Object.entries(versionComponents(item.verificationComponents)).sort(([a], [b]) => a.localeCompare(b));
+  const ver = item.verificationVersion?.trim() || '';
+  if (ver && components.length) {
+    const compSummary = components.map(([name, value]) => `${name} ${value}`).join(' · ');
+    return {
+      text: `${/^v/i.test(ver) ? ver : 'v' + ver} · ${compSummary}`,
+      title: `在版本 ${ver} 及以上验证；组件版本：${components.map(([name, value]) => `${name} ${value}`).join('、')}`,
+      missing: false,
+    };
+  }
+  if (ver) {
+    return {
+      text: /^v/i.test(ver) ? ver : `v${ver}`,
+      title: `在版本 ${ver} 及以上验证`,
+      missing: false,
+    };
+  }
+  if (components.length) {
+    const compSummary = components.map(([name, value]) => `${name} ${value}`).join(' · ');
+    return {
+      text: compSummary,
+      title: `组件版本（及以上验证）：${components.map(([name, value]) => `${name} ${value}`).join('、')}`,
+      missing: false,
+    };
+  }
+  return { text: '版本未提供', title: '在版本：项目版本未提供', missing: true };
 }
 
 function selectVisible(previous: string[], items: Item[], checked: boolean) {
@@ -84,7 +117,7 @@ export function defaultOpenStage(project: Project, agentSession?: AgentSession):
 
 export function ChatFlowPanel({
   project, agentSession, busy, highlight, onClearHighlight,
-  onMoveItem, onRequestDelete, onReview, onOpenDetail, onOpenEditModal, onScheduleItems,
+  onMoveItem, onDeferItem, onRequestDelete, onReview, onOpenDetail, onOpenEditModal, onScheduleItems, scheduleStale, canRescheduleStale, onRescheduleStale,
   onSubmitVerify, onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyItems, onVerifyPass, onVerifyFail, onReopenArchived,
   onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
@@ -395,6 +428,18 @@ export function ChatFlowPanel({
                 )}
               </header>
 
+              {key === 'schedule' && scheduleStale && (canRescheduleStale || list.length > 0) && (
+                <div className="chat-flow-stale-warning" role="status">
+                  <ShieldAlert size={13} />
+                  <span>源内容或项目引导词已变化，需重新排期。</span>
+                  {canRescheduleStale && onRescheduleStale && (
+                    <button type="button" className="btn sm primary" disabled={busy} onClick={onRescheduleStale}>
+                      <RefreshCw size={12} />重新排期
+                    </button>
+                  )}
+                </div>
+              )}
+
               {!isCollapsed && (
                 <div className="chat-flow-stage-body">
                   {batch && (list.length > 0 || batch.ids.length > 0) && (
@@ -462,6 +507,10 @@ export function ChatFlowPanel({
                               <span className="priority">{item.priority}</span>
                               {isExec && <span className="status executing">执行中{elapsed && <span className="chat-flow-exec-elapsed">{elapsed}</span>}</span>}
                               {item.deferred && !item.archived && <span className="badge improvement">延迟</span>}
+                              {key === 'verify' && (() => {
+                                const ver = compactVerifyVersion(item);
+                                return <span className={`chat-flow-ver${ver.missing ? ' missing' : ''}`} title={ver.title}>{ver.text}</span>;
+                              })()}
                               {key === 'archived' && archivedDate(item) && (
                                 <span className="chat-flow-date">{archivedDate(item)}</span>
                               )}
@@ -489,7 +538,22 @@ export function ChatFlowPanel({
                                   disabled={busy}
                                   onClick={() => void onScheduleItems([item.id])}
                                 >
-                                  <Play size={12} />排期
+                                  <Play size={11} />排期
+                                </button>
+                              )}
+                              {key === 'pool' && (
+                                <button
+                                  type="button"
+                                  className={`btn sm${item.deferred ? ' is-deferred' : ''}`}
+                                  disabled={busy}
+                                  aria-pressed={!!item.deferred}
+                                  title={item.deferred ? '取消延迟，恢复参与全选排期' : '延迟需求不会被全选选中，仍可手动勾选或单条排期'}
+                                  onClick={() => {
+                                    if (!item.deferred) setSelectedPoolIds(prev => prev.filter(id => id !== item.id));
+                                    onDeferItem(item);
+                                  }}
+                                >
+                                  {item.deferred ? '取消延迟' : '延迟'}
                                 </button>
                               )}
                               {key === 'pool' && (
@@ -559,7 +623,7 @@ export function ChatFlowPanel({
                               )}
                               {key === 'pool' && (
                                 <button type="button" className="btn sm plain" disabled={busy} onClick={() => onRequestDelete(item)}>
-                                  <Trash size={12} />删除
+                                  <Trash size={11} />删除
                                 </button>
                               )}
                               <button
