@@ -485,6 +485,21 @@ input[type="radio"] { accent-color: var(--accent); cursor: pointer; }
 .switch-state { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .switch input:checked ~ .switch-state { color: var(--ok); font-weight: 600; }
 .editor-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 4px; }
+.review-content .editor-footer {
+  position: sticky; bottom: -20px; padding: 12px 0 20px; background: var(--panel); justify-content: flex-end;
+}
+.review-content .editor-footer > :first-child { margin-right: auto; }
+.move-project-picker { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.move-project-picker summary, .move-project-picker button {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  width: 100%; padding: 9px 12px; cursor: pointer; text-align: left; overflow-wrap: anywhere;
+}
+.move-project-picker svg { flex-shrink: 0; }
+.move-project-picker[open] summary svg { transform: rotate(180deg); }
+.move-project-picker > div { max-height: min(240px, 35vh); overflow-y: auto; border-top: 1px solid var(--line); padding: 4px; }
+.move-project-picker button { border-radius: 7px; }
+.move-project-picker button:hover { background: var(--bg); }
+.move-project-picker button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .editor-footer > span { margin-right: auto; }
 .editor-footer span { color: var(--muted); font-size: 12.5px; }
 .modal-section { margin: 18px 0 9px; font-size: 14px; border-top: 1px solid var(--line); padding-top: 15px; }
@@ -2491,12 +2506,12 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .chat-flow-stage.collapsed { flex: 0 0 auto; }
 .chat-flow-stage.empty-stage:not(.collapsed) { flex: 0 0 auto; }
 .chat-flow-stage-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
   padding: 6px 10px; background: var(--chat-surface); border-bottom: 1px solid var(--chat-divider); flex-shrink: 0;
 }
 .chat-flow-stage.collapsed .chat-flow-stage-head { border-bottom: 0; }
 .chat-flow-stage-toggle {
-  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 6px; flex: 1 0 max-content; white-space: nowrap;
   text-align: left; font-size: 12.5px; color: var(--ink);
 }
 .chat-flow-stage-toggle svg { color: var(--muted); transition: transform 0.15s ease; flex-shrink: 0; }
@@ -2533,6 +2548,7 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .sidebar-project-menu .remove-project { color: var(--danger); }
 
 /* REQ-359：需求池批量排期工具条 */
+.chat-flow-stage-head > .chat-flow-batch-bar { margin-left: auto; }
 .chat-flow-batch-bar { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .chat-flow-release-bar { gap: 10px; }
 .chat-flow-bulk-action { margin-left: auto; gap: 0; }
@@ -2717,12 +2733,12 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 }
 
 .chat-pane { container-type: inline-size; }
-@container (max-width: 330px) {
+@container (max-width: 480px) {
   .harness-composer-wrap { padding-inline: 8px; }
   .harness-metrics > span { display: none; }
   .harness-metrics-compact { display: block; }
 }
-@container (max-width: 250px) {
+@container (max-width: 340px) {
   .harness-bar { padding-inline: 6px; }
   .harness-model-compact { padding-inline: 5px; }
   .harness-model-compact > .harness-pill-label, .harness-bar-right .btn > span { display: none; }

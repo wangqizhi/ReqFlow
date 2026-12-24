@@ -10,7 +10,8 @@ import { randomUUID } from 'node:crypto';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-const aiOnly = process.env.REQFLOW_UI_AI_ONLY === '1';
+const chatOnly = process.env.REQFLOW_UI_CHAT_ONLY === '1';
+const aiOnly = chatOnly || process.env.REQFLOW_UI_AI_ONLY === '1';
 const portable = path.join(root, 'release/win-unpacked');
 const installed = process.argv[2] || 'E:\\Program Files\\reqflow-data\\AppData\\Roaming\\ReqFlow';
 const temporary = await mkdtemp(path.join(tmpdir(), 'reqflow-mygo-ui-'));
@@ -18,19 +19,23 @@ const data = path.join(temporary, 'data');
 let child;
 try {
   await mkdir(data);
-  for (const name of ['workspace.json', 'ai-settings.json', 'local-agents.json']) {
-    await copyFile(path.join(installed, name), path.join(data, name)).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-    });
-  }
-  const original = new DatabaseSync(path.join(installed, 'requirements.sqlite'), { readOnly: true });
-  try { await backup(original, path.join(data, 'requirements.sqlite')); }
-  finally { original.close(); }
   const cli = args => {
     const r = spawnSync(path.join(portable, 'ReqFlow.exe'), ['--cli', ...args, '--data-dir', data], { windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000 });
     assert.equal(r.status, 0, r.error?.message || r.stderr || r.stdout.slice(0, 500));
     return JSON.parse(r.stdout);
   };
+  if (chatOnly) {
+    cli(['project', 'create', '--name', '聊天测试']);
+  } else {
+    for (const name of ['workspace.json', 'ai-settings.json', 'local-agents.json']) {
+      await copyFile(path.join(installed, name), path.join(data, name)).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    }
+    const original = new DatabaseSync(path.join(installed, 'requirements.sqlite'), { readOnly: true });
+    try { await backup(original, path.join(data, 'requirements.sqlite')); }
+    finally { original.close(); }
+  }
   const workspace = cli(['workspace', 'get']).state;
   // The isolated copy has no remote credentials; detach its copied associations
   // before fixture mutations so tests never contact or modify a real server.
@@ -75,6 +80,13 @@ try {
   const longSummary = '已补齐完成说明，CLI检查通过' + Array.from({ length: 20 }, (_, n) => `
 第${n + 1}行：完整说明不截断`).join('');
   cli(['complete', '--project', project, '--id', item, '--summary', longSummary]);
+  if (aiOnly) {
+    for (const n of [1, 2, 3]) {
+      const review = cli(['item', 'add', '--project', project, '--title', '连续审阅UI检查' + n, '--body', '隔离审阅测试']).item.id;
+      cli(['generate', '--project', project, '--items', review]);
+      cli(['complete', '--project', project, '--id', review, '--summary', '审阅说明' + n]);
+    }
+  }
   const componentFixture = spawnSync(path.join(portable, 'ReqFlow.exe'), ['--test-invoke'], {
     windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000, env: { ...process.env, REQFLOW_DATA_DIR: data },
     input: JSON.stringify({ channel: 'workspace:apply', args: [{ op: 'verificationVersion', project, id: item, version: 1,
@@ -116,7 +128,7 @@ try {
   assert.ok((await stat(path.join(temporary, 'webview', 'ReqFlow', 'WebView2'))).isDirectory(), 'Native WebView2 must use the isolated test profile');
   const report = JSON.parse(await readFile(reportPath, 'utf8'));
   await mkdir(path.join(root, 'tmp'), { recursive: true });
-  await writeFile(path.join(root, aiOnly ? 'tmp/mygo-ai-workspace-report.json' : 'tmp/mygo-ui-report.json'), JSON.stringify(report, null, 2));
+  await writeFile(path.join(root, chatOnly ? 'tmp/mygo-chat-report.json' : aiOnly ? 'tmp/mygo-ai-workspace-report.json' : 'tmp/mygo-ui-report.json'), JSON.stringify(report, null, 2));
   if (!aiOnly) {
     await copyFile(reportPath + '.png', path.join(root, 'tmp/mygo-ui-check.png'));
     await copyFile(reportPath + '.compact.png', path.join(root, 'tmp/mygo-ui-compact.png'));

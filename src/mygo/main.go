@@ -343,9 +343,16 @@ func smokeUI(w *mygo.Window, path string, native *nativeHost) {
 	script = strings.ReplaceAll(script, "__REQFLOW_INTERACTIONS__", fmt.Sprint(os.Getenv("REQFLOW_UI_INTERACTIONS") == "1"))
 	aiOnly := os.Getenv("REQFLOW_UI_AI_ONLY") == "1"
 	script = strings.ReplaceAll(script, "__REQFLOW_AI_ONLY__", fmt.Sprint(aiOnly))
+	chatOnly := os.Getenv("REQFLOW_UI_CHAT_ONLY") == "1"
+	script = strings.ReplaceAll(script, "__REQFLOW_CHAT_ONLY__", fmt.Sprint(chatOnly))
 	result, err := w.Page().EvalContext(ctx, script)
 	if err != nil {
 		result = map[string]any{"ok": false, "error": err.Error()}
+	}
+	if chatOnly {
+		_ = writeReport(path, result)
+		mygo.App.Quit()
+		return
 	}
 	if aiOnly {
 		checkAIWorkspaceLayouts(ctx, w, path, result, native)

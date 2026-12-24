@@ -400,6 +400,61 @@
     }
   }
 
+  function checkPoolHeading() {
+    const poolHead = document.querySelector('.stage-pool .chat-flow-stage-head');
+    poolHead.style.width = '278px';
+    const poolTitle = poolHead.querySelector('strong');
+    const titleLines = document.createRange();
+    titleLines.selectNodeContents(poolTitle);
+    checks.chatPoolHeading = { ok: titleLines.getClientRects().length === 1 && poolHead.scrollWidth <= poolHead.clientWidth + 1 };
+    poolHead.style.width = '';
+  }
+
+  async function checkChatActions(input) {
+    const create = document.querySelector('.harness-composer [aria-label="创建需求"]');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '聊天直接创建检查');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => !create.disabled);
+    await click(create);
+    await waitFor(() => !input.value && document.querySelector('.stage-pool')?.textContent.includes('聊天直接创建检查'));
+    const directCard = [...document.querySelectorAll('.stage-pool .chat-flow-card')].find(el => el.textContent.includes('聊天直接创建检查'));
+    await click(directCard.querySelector('.chat-flow-check'));
+    checkPoolHeading();
+    await click(directCard.querySelector('.chat-flow-check'));
+    await click([...directCard.querySelectorAll('button')].find(el => el.textContent === '迁移'));
+    await click(document.querySelector('.move-project-picker summary'));
+    checks.chatDirectCreateAndMove = { ok: !!document.querySelector('.move-project-picker[open] button[aria-pressed="true"]') };
+    await click(document.querySelector('.move-project-picker button[aria-pressed="true"]'));
+    await click(button('确认迁移'));
+    await waitFor(() => !document.querySelector('.dialog'));
+    const moved = (await window.reqflow.getWorkspace()).state.projects.find(p => p.items.some(i => i.body === '聊天直接创建检查'));
+    checks.chatDirectCreateAndMove.ok &&= !!moved && moved.id !== completionProject.id;
+
+    const flowFilter = document.querySelector('.chat-flow-search input');
+    function filterReview(value) {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(flowFilter, value);
+      flowFilter.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    filterReview('连续审阅UI检查');
+    const reviewAction = label => [...document.querySelectorAll('.dialog button, .stage-verify button')].find(el => el.textContent === label);
+    await waitFor(() => document.querySelector('.stage-verify .chat-flow-count')?.textContent === '3');
+    await click(reviewAction('审阅'));
+    await waitFor(() => document.querySelector('.review-content')?.textContent.includes('审阅说明1'));
+    await click(reviewAction('下一个'));
+    await waitFor(() => document.querySelector('.review-content')?.textContent.includes('审阅说明2'));
+    await click(reviewAction('通过'));
+    await waitFor(() => document.querySelector('.review-content')?.textContent.includes('审阅说明3'));
+    await click(reviewAction('回退'));
+    await click(reviewAction('取消'));
+    await click(reviewAction('回退'));
+    await click(reviewAction('退回需求池'));
+    await waitFor(() => !document.querySelector('.dialog') && document.querySelector('.stage-verify .chat-flow-count')?.textContent === '1');
+    const reviewed = (await window.reqflow.getWorkspace()).state.projects.find(p => p.id === completionProject.id).items;
+    const reviewItem = n => reviewed.find(item => item.title === '连续审阅UI检查' + n);
+    checks.chatReview = { ok: reviewItem(1).status === 'pending_verification' && !!reviewItem(2).archived && reviewItem(3).status === 'ready' };
+    filterReview('');
+  }
+
   async function checkChatMode() {
     const toggle = document.querySelector('.mode-switch-btn');
     if (!toggle) throw Error('chat mode toggle button missing');
@@ -553,6 +608,7 @@
       await click(poolCheckboxes[0]);
       if (poolCheckboxes.length > 1) await click(poolCheckboxes[1]);
       await waitFor(() => !!document.querySelector('.chat-flow-batch-bar button.primary'));
+      checkPoolHeading();
       await click(document.querySelector('.chat-flow-batch-bar button.primary'));
       await waitFor(() => document.querySelector('.chat-flow-stage.stage-schedule').textContent.includes('三屏聊天测试需求'));
 
@@ -561,7 +617,7 @@
       const verifyPublishBtn = verifyHead?.querySelector('.chat-flow-publish-btn');
       const verifyToggleRect = verifyHead?.querySelector('.chat-flow-stage-toggle')?.getBoundingClientRect();
       const verifyBtnRect = verifyPublishBtn?.getBoundingClientRect();
-      const verifyPublishBtnOk = !!verifyPublishBtn && verifyPublishBtn.textContent.includes('发布') &&
+      const verifyPublishBtnOk = !!verifyPublishBtn && !verifyPublishBtn.disabled && verifyPublishBtn.textContent.includes('发布') &&
         !!verifyToggleRect && !!verifyBtnRect && verifyBtnRect.left >= verifyToggleRect.right - 1;
 
       // REQ-375：右侧 Flow「排期表」除 Prompt 外增加「指派」按钮，点击弹出浮层选择 Agent
@@ -741,7 +797,9 @@
         && executionButtons.some(button => button.textContent.trim() === '释放任务')
         && executionButtons.every(button => Math.abs(button.getBoundingClientRect().y - executionButtons[0].getBoundingClientRect().y) < 3) };
 
-      await click(document.querySelector('.chat-flow-tools [aria-label="项目设置"]'));
+      document.querySelector('.side-project.active[data-project-id]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 100, clientY: 200 }));
+      await waitFor(() => document.querySelector('.sidebar-project-menu'));
+      await click([...document.querySelectorAll('.sidebar-project-menu button')].find(el => el.textContent === '项目设置'));
       const projectDialog = document.querySelector('.project-guide-dialog');
       checks.chatProjectSettings = { ok: !!projectDialog };
       await click(projectDialog.querySelector('[aria-label="关闭"]'));
@@ -765,7 +823,7 @@
         if (piBtn) await click(piBtn);
         await click([...confirmation.querySelectorAll('button')].find(el => el.textContent === '确认'));
         await waitFor(() => !document.querySelector('[aria-label="确认在 CLI 中打开"]'));
-        checks.sidebarProjectContextMenu = { ok: safe && cliLaunches === 1 && launchedCli === 'pi' && labels.join('|') === '在资源管理器中打开|在编辑器中打开|在 CLI 中打开|浏览项目|运行|发布|删除' };
+        checks.sidebarProjectContextMenu = { ok: safe && cliLaunches === 1 && launchedCli === 'pi' && labels.join('|') === '在资源管理器中打开|项目设置|在编辑器中打开|在 CLI 中打开|浏览项目|运行|发布|删除' };
       } finally { window.reqflow.openProjectTerminal = openCLI; }
 
       const add = document.querySelector('[data-popover-trigger="add"]');
@@ -775,7 +833,7 @@
       const showTemplate = [...menu.querySelectorAll('button')].find(el => el.textContent === '模板');
       await click(showTemplate);
       const templateMenu = document.querySelector('.harness-template-menu');
-      checks.chatAddMenu = { ok: add.getBoundingClientRect().left >= send.getBoundingClientRect().right && menu.textContent.includes('添加图片') && menu.textContent.includes('新增需求') && templateMenu.textContent.includes('功能转上下文') && templateMenu.textContent.includes('发布功能需求') };
+      checks.chatAddMenu = { ok: add.getBoundingClientRect().left >= send.getBoundingClientRect().right && menu.textContent.includes('添加图片') && !menu.textContent.includes('新增需求') && send.textContent.includes('发送AI') && send.previousElementSibling.textContent.includes('创建需求') && templateMenu.textContent.includes('功能转上下文') && templateMenu.textContent.includes('发布功能需求') };
       const chatPane = document.querySelector('.chat-pane');
       chatPane.style.width = '206px';
       checks.chatAddMenu.narrow = add.getBoundingClientRect().right <= chatPane.getBoundingClientRect().right && menu.getBoundingClientRect().left >= chatPane.getBoundingClientRect().left;
@@ -783,6 +841,7 @@
       chatPane.style.width = '';
       await click(add);
 
+      await checkChatActions(textareaAfterHistory);
       const templateName = '聊天测试模板';
       window.reqflow.aiRequirements = async () => ({ ok: true, reply: '已拟好模板', promptTemplate: { name: templateName, content: '检查指定功能并记录结果。' } });
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textareaAfterHistory, '创建一个自定义模板');
@@ -827,6 +886,25 @@
     }
     await click(document.querySelector('.mode-switch-btn'));
     await waitFor(() => !document.querySelector('.chat-mode-grid'));
+  }
+
+  if (__REQFLOW_CHAT_ONLY__) {
+    await click(document.querySelector(`.side-project[data-project-id="${completionProject.id}"]`));
+    if (!document.querySelector('.chat-mode-grid')) await click(document.querySelector('.mode-switch-btn'));
+    await waitFor(() => document.querySelector('.harness-input'));
+    const send = document.querySelector('.harness-composer button[type="submit"]');
+    checks.chatActions = { ok: send.textContent.includes('发送AI') && send.previousElementSibling.textContent.includes('创建需求') };
+    await checkChatActions(document.querySelector('.harness-input'));
+    document.querySelector('.side-project.active[data-project-id]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 100, clientY: 200 }));
+    await waitFor(() => document.querySelector('.sidebar-project-menu'));
+    await click([...document.querySelectorAll('.sidebar-project-menu button')].find(el => el.textContent === '项目设置'));
+    checks.chatProjectSettings = { ok: !!document.querySelector('.project-guide-dialog') && !document.querySelector('.chat-flow-tools [aria-label="项目设置"]') };
+    await click(document.querySelector('.project-guide-dialog [aria-label="关闭"]'));
+    const target = (await window.reqflow.getWorkspace()).state.projects.find(p => p.name === '发布终端UI检查');
+    await click(document.querySelector(`.side-project[data-project-id="${target.id}"]`));
+    await waitFor(() => document.querySelector('.chat-flow-publish-btn'));
+    checks.chatPublish = { ok: !document.querySelector('.chat-flow-publish-btn').disabled && document.querySelector('.stage-verify .chat-flow-count').textContent === '0' };
+    return { ok: Object.values(checks).every(check => check.ok), checks, title: document.title };
   }
 
   if (__REQFLOW_AI_ONLY__) {

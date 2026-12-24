@@ -276,7 +276,9 @@ export interface ChatModeProps {
   onOpenProjectSettings(): void;
   onOpenDetail(item: Item): void;
   onOpenEditModal(item: Item): void;
-  onNewItem(): void;
+  onMoveItem(item: Item): void;
+  onReview(items: Item[]): void;
+  onCreateItem(body: string, images: ChatImage[]): Promise<Item | undefined>;
   templateActions: { id: string; label: string; run(): void }[];
   onConfigureTemplates(): void;
   onSavePromptTemplate(template: { name: string; content: string }): Promise<boolean>;
@@ -293,7 +295,6 @@ export interface ChatModeProps {
   onCopyPrompt(items: Item[]): void;
   onOpenAssign(items: Item[]): void;
   publishScript?: string;
-  versionFileChanged?: boolean;
   publishing?: boolean;
   publishStopping?: boolean;
   publishCanStop?: boolean;
@@ -447,9 +448,9 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
 
 function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
-  onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onNewItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
+  onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onMoveItem, onReview, onCreateItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
   onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
-  publishScript, versionFileChanged, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
+  publishScript, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
   onDetectPublishScript, onExecutePublish, onStopPublish,
   terminalSlot, terminalView, onSelectTerminalView, terminalPanelOpen, notify
 }: ChatModeProps) {
@@ -2542,6 +2543,20 @@ function ChatModeSession({
                       <BarChart size={14} className="harness-metrics-compact" />
                     </button>
 
+                    <button type="button" className="btn sm" aria-label="创建需求" title="按默认设置创建需求，不调用 AI"
+                      disabled={busy || readingImages || detectingPublish || !input.trim()}
+                      onClick={async () => {
+                        const item = await onCreateItem(input.trim(), images);
+                        if (!item || !activeRef.current) return;
+                        edit(current => ({
+                          input: current.input === input ? '' : current.input,
+                          images: current.images.filter(image => !images.includes(image)),
+                        }));
+                        setHighlightItemId(item.id);
+                        notify(`已创建需求：${item.number}`);
+                      }}>
+                      <Plus size={13} /><span>创建需求</span>
+                    </button>
                     {sending ? (
                       <div className="harness-send-group">
                         <button
@@ -2570,10 +2585,10 @@ function ChatModeSession({
                       <button
                         type="submit"
                         className="btn sm primary"
-                        aria-label="发送"
+                        aria-label="发送AI"
                         disabled={!ready || readingImages || detectingPublish || !hasMessage || (!bridge.aiRequirements && !isPublishCommand(input))}
                       >
-                        <Send size={13} /><span>{detectingPublish ? '检测中…' : '发送'}</span>
+                        <Send size={13} /><span>{detectingPublish ? '检测中…' : '发送AI'}</span>
                       </button>
                     )}
                     <div className="harness-add-anchor">
@@ -2581,7 +2596,6 @@ function ChatModeSession({
                         onClick={() => setOpenPopover(value => value === 'add' ? null : 'add')}><Plus size={16} /></button>
                       {openPopover === 'add' && <div ref={popoverPanelRef} className="harness-popover harness-add-popover" role="group" aria-label="添加操作">
                         <button type="button" className="btn plain" disabled={readingImages} onClick={() => { fileInputRef.current?.click(); setOpenPopover(null); }}><ImageIcon size={15} />添加图片</button>
-                        <button type="button" className="btn plain" onClick={() => { setOpenPopover(null); onNewItem(); }}><Plus size={15} />新增需求</button>
                         <button type="button" className="btn plain" aria-expanded={showTemplateMenu} onClick={() => setShowTemplateMenu(value => !value)}><FileText size={15} />模板<ChevronDown size={13} /></button>
                         {showTemplateMenu && <div className="harness-template-menu" role="group" aria-label="模板">
                           {templateActions.map(({ id, label, run }) => <button type="button" key={id} className="btn plain" title={label} onClick={() => { setOpenPopover(null); run(); }}>{label}</button>)}
@@ -2630,7 +2644,8 @@ function ChatModeSession({
           busy={busy}
           highlightItemId={highlightItemId}
           onClearHighlight={clearHighlight}
-          onOpenProjectSettings={onOpenProjectSettings}
+          onMoveItem={onMoveItem}
+          onReview={onReview}
           onOpenDetail={onOpenDetail}
           onOpenEditModal={onOpenEditModal}
           onScheduleItems={onScheduleItems}
@@ -2646,7 +2661,6 @@ function ChatModeSession({
           onCopyPrompt={onCopyPrompt}
           onOpenAssign={onOpenAssign}
           publishScript={publishScript}
-          versionFileChanged={versionFileChanged}
           publishing={publishing}
           publishStopping={publishStopping}
           onPublish={onPublish}

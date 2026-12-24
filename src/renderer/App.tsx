@@ -130,6 +130,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState('已保存');
   const [modal, setModal] = useState('');
+  const [reviewIds, setReviewIds] = useState<string[]>([]);
+  const [reviewTotal, setReviewTotal] = useState(0);
   const [editing, setEditing] = useState<Item | null>(null);
   const [form, setForm] = useState<any>(emptyForm);
   const [guide, setGuide] = useState('');
@@ -1335,8 +1337,24 @@ export default function App() {
       notify(`已提交 ${request.items.length} 条需求进入待验证`);
     } finally { completingRef.current = false; setCompleting(false); }
   }
+  function showReview(ids: string[], project: Project | undefined) {
+    const pending = new Map(project?.items.filter(i => !i.archived && i.status === 'pending_verification').map(i => [i.id, i]));
+    const remaining = ids.filter(id => pending.has(id));
+    setReviewIds(remaining);
+    setEditing(pending.get(remaining[0]) || null);
+    setModal(remaining.length ? 'review' : '');
+  }
+
+  function openMoveItem(item: Item) {
+    setEditing(item);
+    setTargetProject(data?.projects.find(pr => pr.id !== p?.id)?.id || '');
+    setModal('moveItem');
+  }
+
   async function recordPass(i: Item) {
-    if (await act({ op: 'verify', id: i.id, pass: true })) {
+    const result = await act({ op: 'verify', id: i.id, pass: true });
+    if (result) {
+      if (modal === 'review') showReview(reviewIds.slice(1), result.projects.find(pr => pr.id === p?.id));
       setSelected([]);
       notify('验证通过，已直接归档');
     }
@@ -1432,8 +1450,10 @@ export default function App() {
   async function returnFromVerification(destination: 'schedule' | 'pool') {
     if (!editing || readingReturnImages) return;
     const action = modal === 'verify' ? { op: 'verify', pass: false, fixed: fixedIdx } : { op: 'regress' };
-    if (await act({ ...action, id: editing.id, note, destination, attachments: returnImages }, true)) {
-      setModal('');
+    const result = await act({ ...action, id: editing.id, note, destination, attachments: returnImages }, true);
+    if (result) {
+      if (reviewIds.length) showReview(reviewIds.slice(1), result.projects.find(pr => pr.id === p?.id));
+      else setModal('');
       setReturnImages([]);
       setSelected([]);
       notify(destination === 'pool' ? '已退回需求池' : '已退回排期表');
@@ -1467,6 +1487,8 @@ export default function App() {
   async function closeModal() {
     setDeleteRulesConfirm(false);
     if (busyRef.current || guideSavingRef.current) return;
+    if (modal === 'verify' && reviewIds.length) return showReview(reviewIds, p);
+    if (modal === 'review') setReviewIds([]);
     clearTimeout(autoRef.current);
     if (modal === 'item' && !editing && dirtyRef.current) {
       if (!await act({ op: 'requirementDraft', draft: formRef.current }, true)) return;
@@ -1685,16 +1707,16 @@ export default function App() {
     </div>
   ) : null;
 
-  const openProjectGuide = (initialTab = 'guide') => {
-    if (!p) return;
+  const openProjectGuide = (initialTab = 'guide', project = p) => {
+    if (!project) return;
     setGuideSaveMessage('');
-    setGuide(p.guidance); setDelivery(p.deliveryGuidance);
-    setRulesLimit(p.contextRulesLimit || DEFAULT_CONTEXT_RULES_LIMIT);
-    setTerminalCli(p.terminalCli || 'codex'); setTerminalFullAccess(p.terminalFullAccess !== false); setVersionFile(p.versionFile || 'VERSION');
-    setVerifyKind(p.verifySource?.kind || 'none'); setVerifyValue(p.verifySource?.value || '');
-    setPublishMode(p.publishScript === undefined ? 'auto' : p.publishScript ? 'script' : 'none'); setPublishPath(p.publishScript || '');
-    setBaselineTpl(p.baselineTemplate || '');
-    setGuideSyncServer(p.serverAgent?.id || '');
+    setGuide(project.guidance); setDelivery(project.deliveryGuidance);
+    setRulesLimit(project.contextRulesLimit || DEFAULT_CONTEXT_RULES_LIMIT);
+    setTerminalCli(project.terminalCli || 'codex'); setTerminalFullAccess(project.terminalFullAccess !== false); setVersionFile(project.versionFile || 'VERSION');
+    setVerifyKind(project.verifySource?.kind || 'none'); setVerifyValue(project.verifySource?.value || '');
+    setPublishMode(project.publishScript === undefined ? 'auto' : project.publishScript ? 'script' : 'none'); setPublishPath(project.publishScript || '');
+    setBaselineTpl(project.baselineTemplate || '');
+    setGuideSyncServer(project.serverAgent?.id || '');
     void bridge.getServerAgents?.().then(r => { if (r?.ok) setServerAgents(r.servers || []); }).catch(() => {});
     setGuideTab(initialTab);
     setModal('guide');
@@ -1706,7 +1728,8 @@ export default function App() {
       return;
     }
     if (publishScript && p?.dir) {
-      if (pendingVerifyItems.length || versionFileChanged) setPublishConfirm(true);
+      if (pendingVerifyItems.length) setPublishConfirm(true);
+      else void runPublish();
       return;
     }
     openProjectGuide('run');
@@ -1801,13 +1824,18 @@ export default function App() {
     <div className={"app" + (bridge.windowControl ? " desktop-app" : "") + (mode === 'CHAT' ? " chat-shell" : "")}>
       {toast && <div className={'toast ' + toast.kind}>{toast.text}</div>}
       {projectMenu && menuProject && <div ref={projectMenuRef} className="sidebar-project-menu" role="group" aria-label={`${menuProject.name} 的项目操作`}
-        style={{ left: Math.max(8, Math.min(projectMenu.x, innerWidth - 200)), top: Math.max(8, Math.min(projectMenu.y, innerHeight - 280)) }}
+        style={{ left: Math.max(8, Math.min(projectMenu.x, innerWidth - 200)), top: Math.max(8, Math.min(projectMenu.y, innerHeight - 320)) }}
         onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setProjectMenu(null); }}>
         <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectDir} onClick={async () => {
           setProjectMenu(null);
           try { const result = await bridge.openProjectDir!(menuProject.dir!); if (!result.ok) notify(result.error || '打开目录失败', 'err'); }
           catch (error) { notify((error as Error).message, 'err'); }
         }}><FolderOpen size={15} />在资源管理器中打开</button>
+        {mode === 'CHAT' && <button type="button" onClick={() => {
+          setProjectMenu(null);
+          if (menuProject.id !== p?.id) switchProject(menuProject.id);
+          openProjectGuide('guide', menuProject);
+        }}><Settings size={15} />项目设置</button>}
         {mode === 'CHAT' && <button type="button" disabled={editorOpening || !menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectEditor}
           onClick={() => { setProjectMenu(null); void openProjectEditor(menuProject.dir); }}><FileText size={15} />在编辑器中打开</button>}
         <button type="button" disabled={!menuProject.dir || isSSH(menuProject.dir) || !bridge.openProjectTerminal} onClick={() => { setProjectMenu(null); setProjectCommand({ id: menuProject.id, action: 'cli', cli: menuProject.terminalCli || 'codex' }); }}><Terminal size={15} />在 CLI 中打开</button>
@@ -1992,7 +2020,18 @@ export default function App() {
             onOpenProjectSettings={() => openProjectGuide()}
             onOpenDetail={item => { setEditing(item); setModal('detail'); }}
             onOpenEditModal={item => edit(item)}
-            onNewItem={() => edit()}
+            onMoveItem={openMoveItem}
+            onReview={items => {
+              setReviewTotal(items.length);
+              showReview(items.map(item => item.id), p);
+            }}
+            onCreateItem={async (body, images) => {
+              const attachments = images.map(({ name, url }, index) => ({
+                id: crypto.randomUUID(), name, dataUrl: url, label: '图片' + (index + 1),
+              }));
+              const result = await act({ op: 'item', ...itemAction(defaultRequirementForm()), body, attachments });
+              return result ? result.projects.find(pr => pr.id === p.id)?.items.at(-1) : undefined;
+            }}
             templateActions={[
               { id: 'context', label: '功能转上下文', run: () => { setContextFeature(''); setContextWizard(true); } },
               { id: 'baseline', label: '基线需求', run: editBaseline },
@@ -2021,7 +2060,6 @@ export default function App() {
               setAssignModal({ project: p.id, items, selectedIds: items.map(i => i.id) });
             }}
             publishScript={publishScript}
-            versionFileChanged={versionFileChanged}
             publishing={publishing}
             publishStopping={!!terminalSession?.stopping}
             publishCanStop={!!terminalSession?.canStop}
@@ -2278,9 +2316,7 @@ export default function App() {
                             notify(i.deferred ? '已取消延迟' : '已延迟，全选时将跳过');
                           }
                         }}>{i.deferred ? '取消延迟' : '延迟'}</button>}
-                        {i.status === 'ready' && tab !== 'generate' && <button className="btn" disabled={busy} onClick={() => {
-                          setEditing(i); setTargetProject(data.projects.find((pr) => pr.id !== p?.id)?.id || ''); setModal('moveItem');
-                        }}>迁移到其他项目</button>}
+                        {i.status === 'ready' && tab !== 'generate' && <button className="btn" disabled={busy} onClick={() => openMoveItem(i)}>迁移到其他项目</button>}
                         {i.status === 'ready' && tab !== 'generate' && <button className="btn" disabled={busy} onClick={() => {
                           setEditing(i); setModal('deleteItem');
                         }}><Trash size={14} />删除</button>}
@@ -2632,10 +2668,10 @@ export default function App() {
       {deleteRulesConfirm && modal === 'guide' && p && <div className="overlay" style={{ zIndex: 70 }}><div className="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-rules-title"><div className="dialog-head"><h3 id="delete-rules-title">删除项目守则？</h3></div><p>删除后，守则将不再加入后续排期 Prompt。关联的上下文文档保留，可在此重新生成守则。</p><div className="dialog-actions"><button className="btn" disabled={busy} onClick={() => setDeleteRulesConfirm(false)}>取消</button><button className="btn danger" disabled={busy} onClick={async () => { if (await act({ op: 'guidance', text: p.guidance, contextRulesDisabled: true }, true)) setDeleteRulesConfirm(false); }}>确认删除</button></div></div></div>}
       {modal && (
         <div className="overlay" role="dialog" onClick={(e) => { if (e.target === e.currentTarget) void closeModal(); }}>
-          <div className={'dialog' + (modal === 'item' ? ' requirement-dialog' : modal === 'guide' ? ' settings-dialog project-guide-dialog' : '')}>
+          <div key={modal === 'review' ? editing?.id : modal} className={'dialog' + (modal === 'item' ? ' requirement-dialog' : modal === 'guide' ? ' settings-dialog project-guide-dialog' : '')}>
             <div className="dialog-head">
               <div>
-                <h3>{({ item: editing ? '编辑需求' : '记录新需求', project: '创建项目', guide: '项目与交付设置', detail: editing ? (editing.title ? editing.number + ' · ' + editing.title : editing.number) : '', verify: editing ? '未通过退回 · ' + (editing.title ? editing.number + ' · ' + editing.title : editing.number) : '记录未通过的问题', regress: editing ? '重新打开 · ' + (editing.title ? editing.number + ' · ' + editing.title : editing.number) : '重新打开归档需求', deleteProject: '删除项目', deleteFolder: '删除文件夹', moveItem: '迁移需求', deleteItem: '删除需求' } as any)[modal]}</h3>
+                <h3>{({ item: editing ? '编辑需求' : '记录新需求', project: '创建项目', guide: '项目与交付设置', review: `审阅 ${reviewTotal - reviewIds.length + 1}/${reviewTotal} · ${editing?.number}${editing?.title ? ' · ' + editing.title : ''}`, detail: editing ? (editing.title ? editing.number + ' · ' + editing.title : editing.number) : '', verify: editing ? '未通过退回 · ' + (editing.title ? editing.number + ' · ' + editing.title : editing.number) : '记录未通过的问题', regress: editing ? '重新打开 · ' + (editing.title ? editing.number + ' · ' + editing.title : editing.number) : '重新打开归档需求', deleteProject: '删除项目', deleteFolder: '删除文件夹', moveItem: '迁移需求', deleteItem: '删除需求' } as any)[modal]}</h3>
                 <p>{modal === 'item' ? editing ? '标题与验收条件选填；已有需求编辑后自动保存。' : '关闭窗口会保留当前项目草稿；点击保存需求后加入需求池。'
                   : modal === 'verify' ? '未通过的内容会显示在需求卡片中，并带入下一轮 Prompt。'
                   : modal === 'deleteProject' ? '删除会一并移除该项目全部需求、批次与历史，且不可恢复。'
@@ -2660,11 +2696,27 @@ export default function App() {
               }}>
                 <p>{editing.number}{editing.title ? ' · ' + editing.title : ''}</p>
                 {modal === 'moveItem' && (
-                  data.projects.length > 1 ? <label className="field">目标项目
-                    <select required value={targetProject} onChange={(e) => setTargetProject(e.target.value)}>
-                      {data.projects.filter((pr) => pr.id !== p?.id).map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
-                    </select>
-                  </label> : <p>还没有其他项目，请先在侧边栏新建项目。</p>
+                  data.projects.length > 1 ? <div className="field">目标项目
+                    <details className="move-project-picker" onBlur={e => {
+                      if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+                    }} onKeyDown={e => {
+                      if (e.key !== 'Escape' || !e.currentTarget.open) return;
+                      e.stopPropagation();
+                      e.currentTarget.open = false;
+                      e.currentTarget.querySelector('summary')?.focus();
+                    }}>
+                      <summary>{data.projects.find(pr => pr.id === targetProject)?.name || '选择项目'}<ChevronDown size={16} /></summary>
+                      <div role="group" aria-label="目标项目">
+                        {data.projects.filter(pr => pr.id !== p?.id).map(pr =>
+                          <button key={pr.id} type="button" aria-pressed={pr.id === targetProject} title={pr.dir} onClick={e => {
+                            setTargetProject(pr.id);
+                            const picker = e.currentTarget.closest('details')!;
+                            picker.open = false;
+                            picker.querySelector('summary')?.focus();
+                          }}>{pr.name}{pr.id === targetProject && <Check size={16} />}</button>)}
+                      </div>
+                    </details>
+                  </div> : <p>还没有其他项目，请先在侧边栏新建项目。</p>
                 )}
                 <div className="card-actions">
                   <button type="button" className="btn" disabled={busy} onClick={() => setModal('')}>取消</button>
@@ -2894,12 +2946,16 @@ export default function App() {
               </>
             )}
 
-            {modal === 'detail' && editing && (
-              <>
+            {(modal === 'detail' || modal === 'review') && editing && (
+              <div key={editing.id} className={modal === 'review' ? 'review-content' : undefined}>
                 <p className="detail-body">{editing.body}</p><div className="attachment-grid">{editing.attachments?.map((a) => <figure key={a.id}><AttachmentImage attachment={a} alt={a.label} /><figcaption>{a.label} · {a.name}</figcaption></figure>)}</div>
                 <p className="detail-meta">{labels[editing.type]} · {editing.priority} · 状态：{labels[editing.status]} · 版本 v{editing.version}</p>
                 {editing.archived && <p className="detail-meta">归档时间：{archivedDate(editing)}</p>}
                 {editing.link && <p className="detail-meta">实现关联：<a href={editing.link} target="_blank" rel="noreferrer">{editing.link}</a></p>}
+                {modal === 'review' && !!editing.criteria?.length && <p className="detail-body">验收条件{'\n'}{editing.criteria.join('\n')}</p>}
+                {modal === 'review' && editing.completionNote && editing.completionNoteVersion === editing.version && (
+                  <div className="completion-note"><strong>开发完成说明</strong><p tabIndex={0}>{editing.completionNote}</p></div>
+                )}
                 <h4 className="modal-section">操作与验证历史</h4>
                 <div className="history-list">
                   {editing.history.map((h: any, n: number) => (
@@ -2915,13 +2971,19 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-                {!editing.archived && editing.status !== 'in_progress' && (
+                {modal === 'review' ? (
+                  <div className="editor-footer">
+                    <button className="btn" disabled={busy} title="保留待验证状态" onClick={() => showReview(reviewIds.slice(1), p)}>下一个</button>
+                    <button className="btn" disabled={busy} onClick={() => openReturnDialog(editing, 'verify')}>回退</button>
+                    <button className="btn primary" disabled={busy} onClick={() => void recordPass(editing)}>通过</button>
+                  </div>
+                ) : !editing.archived && editing.status !== 'in_progress' && (
                   <button className="btn secondary" disabled={busy}
                     onClick={async () => { if (await act({ op: 'archive', id: editing.id })) setModal(''); }}>
                     归档需求（保留历史快照）
                   </button>
                 )}
-              </>
+              </div>
             )}
 
             {modal === 'verify' && editing && (

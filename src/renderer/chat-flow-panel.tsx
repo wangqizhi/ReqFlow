@@ -6,7 +6,7 @@ import {
 import { localDate } from '../core/dates';
 import { canResumeAgent, executionDuration, itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
 import { agentName } from './assignment';
-import { Check, ChevronDown, Copy, Layers, Pencil, Play, RefreshCw, Rocket, Search, Terminal, X } from './icons';
+import { Check, ChevronDown, Copy, Pencil, Play, RefreshCw, Rocket, Search, Terminal, X } from './icons';
 
 const TYPE_LABELS: Record<string, string> = {
   feature: '新需求',
@@ -29,7 +29,8 @@ export interface ChatFlowPanelProps {
   busy: boolean;
   highlightItemId?: string;
   onClearHighlight?: () => void;
-  onOpenProjectSettings(): void;
+  onMoveItem(item: Item): void;
+  onReview(items: Item[]): void;
   onOpenDetail(item: Item): void;
   onOpenEditModal(item: Item): void;
   onScheduleItems(ids: string[]): Promise<boolean> | void;
@@ -45,7 +46,6 @@ export interface ChatFlowPanelProps {
   onCopyPrompt(items: Item[]): void;
   onOpenAssign(items: Item[]): void;
   publishScript?: string;
-  versionFileChanged?: boolean;
   publishing?: boolean;
   publishStopping?: boolean;
   onPublish(): void;
@@ -82,9 +82,9 @@ export function defaultOpenStage(project: Project, agentSession?: AgentSession):
 
 export function ChatFlowPanel({
   project, agentSession, busy, highlightItemId, onClearHighlight,
-  onOpenProjectSettings, onOpenDetail, onOpenEditModal, onScheduleItems,
+  onMoveItem, onReview, onOpenDetail, onOpenEditModal, onScheduleItems,
   onSubmitVerify, onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyPass, onVerifyFail, onReopenArchived,
-  onCopyPrompt, onOpenAssign, publishScript, versionFileChanged, publishing, publishStopping, onPublish, notify
+  onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
   const [query, setQuery] = useState('');
   const [openStage, setOpenStage] = useState<StageKey | null>(() => defaultOpenStage(project, agentSession));
@@ -313,9 +313,6 @@ export function ChatFlowPanel({
               </button>
             )}
           </label>
-          <button type="button" className="icon-btn" aria-label="项目设置" title="项目设置" onClick={onOpenProjectSettings}>
-            <Layers size={15} />
-          </button>
         </div>
       </div>
 
@@ -406,18 +403,22 @@ export function ChatFlowPanel({
                     </button>
                   </div>
                 )}
+                {key === 'verify' && list.length > 0 && (
+                  <button type="button" className="btn sm chat-flow-stage-btn" disabled={busy}
+                    onClick={() => onReview(list)}>审阅</button>
+                )}
                 {key === 'verify' && (!!publishing || (!!publishScript && !!project.dir)) && (
                   <button
                     type="button"
                     className="btn sm chat-flow-stage-btn chat-flow-publish-btn"
-                    disabled={publishing ? !!publishStopping : publishableCount === 0 && !versionFileChanged}
+                    disabled={!!publishing && !!publishStopping}
                     title={publishing
                       ? '中断本次发布及发布脚本的子进程'
                       : verifyPublished
                         ? `当前待验证需求均已发布成功，点击重新发布（${publishScript}）`
                         : publishableCount > 0
                           ? `有 ${publishableCount} 条需求待验证，点击发布时先确认`
-                          : versionFileChanged ? '版本文件有变化，点击确认发布' : '暂无可发布的待验证需求'}
+                          : '运行发布脚本：' + publishScript}
                     onClick={onPublish}
                   >
                     <Rocket size={12} />
@@ -536,6 +537,9 @@ export function ChatFlowPanel({
                                 >
                                   <Play size={12} />排期
                                 </button>
+                              )}
+                              {key === 'pool' && (
+                                <button type="button" className="btn sm" disabled={busy} onClick={() => onMoveItem(item)}>迁移</button>
                               )}
                               {key === 'schedule' && !isExec && (
                                 <>
