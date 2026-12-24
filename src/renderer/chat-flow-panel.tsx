@@ -17,7 +17,7 @@ const TYPE_LABELS: Record<string, string> = {
 export type StageKey = 'pool' | 'schedule' | 'verify' | 'archived';
 
 const STAGE_META: readonly { key: StageKey; title: string; emptyHint: string }[] = [
-  { key: 'pool', title: '需求池', emptyHint: '从左侧聊天讨论后点击加入，或点 + 新建' },
+  { key: 'pool', title: '需求池', emptyHint: '在聊天输入框按 Enter 创建需求' },
   { key: 'schedule', title: '排期表', emptyHint: '将需求池条目排期后进入这里' },
   { key: 'verify', title: '待验证', emptyHint: '开发完成后提交到这里验收' },
   { key: 'archived', title: '归档', emptyHint: '验证通过的需求会归档在这里' },
@@ -42,6 +42,7 @@ export interface ChatFlowPanelProps {
   onResumeItem?(item: Item): void;
   resuming?: boolean;
   onVerifyPass(item: Item): void;
+  onVerifyItems(items: Item[]): void;
   onVerifyFail(item: Item): void;
   onReopenArchived(item: Item): void;
   onCopyPrompt(items: Item[]): void;
@@ -84,7 +85,7 @@ export function defaultOpenStage(project: Project, agentSession?: AgentSession):
 export function ChatFlowPanel({
   project, agentSession, busy, highlight, onClearHighlight,
   onMoveItem, onRequestDelete, onReview, onOpenDetail, onOpenEditModal, onScheduleItems,
-  onSubmitVerify, onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyPass, onVerifyFail, onReopenArchived,
+  onSubmitVerify, onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyItems, onVerifyPass, onVerifyFail, onReopenArchived,
   onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
   const highlightItemId = highlight?.id;
@@ -94,6 +95,7 @@ export function ChatFlowPanel({
   const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([]);
   const [selectedReleaseIds, setSelectedReleaseIds] = useState<string[]>([]);
   const [selectedRevertIds, setSelectedRevertIds] = useState<string[]>([]);
+  const [selectedVerifyIds, setSelectedVerifyIds] = useState<string[]>([]);
   const [executionClock, setExecutionClock] = useState(Date.now);
   const lastSelectedRef = useRef<string>('');
   const userToggledRef = useRef(false);
@@ -111,6 +113,7 @@ export function ChatFlowPanel({
     setSelectedPoolIds([]);
     setSelectedReleaseIds([]);
     setSelectedRevertIds([]);
+    setSelectedVerifyIds([]);
     lastSelectedRef.current = '';
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
@@ -187,14 +190,15 @@ export function ChatFlowPanel({
     });
   }, [allPoolIdSet]);
 
-  const { releases, reverts } = useMemo(() => {
-    const releases: Item[] = [], reverts: Item[] = [];
+  const { releases, reverts, pending } = useMemo(() => {
+    const releases: Item[] = [], reverts: Item[] = [], pending: Item[] = [];
     for (const item of project.items) {
       if (item.archived) continue;
-      if (itemExecuting(item, agentSession, project)) releases.push(item);
+      if (item.status === 'pending_verification') pending.push(item);
+      else if (itemExecuting(item, agentSession, project)) releases.push(item);
       else if (item.status === 'in_progress' || (item.status === 'ready' && scheduledIds.has(item.id))) reverts.push(item);
     }
-    return { releases, reverts };
+    return { releases, reverts, pending };
   }, [project, agentSession, scheduledIds]);
   const executingItems = releases.filter(matches);
   useEffect(() => {
@@ -206,11 +210,21 @@ export function ChatFlowPanel({
       const next = prev.filter(id => reverts.some(item => item.id === id));
       return next.length === prev.length ? prev : next;
     });
-  }, [releases, reverts]);
-  const scheduleActions = [
-    { label: '退回', items: reverts, ids: selectedRevertIds, setIds: setSelectedRevertIds, run: onRevertItems },
-    { label: '释放', items: releases, ids: selectedReleaseIds, setIds: setSelectedReleaseIds, run: onReleaseItems },
-  ];
+    setSelectedVerifyIds(prev => {
+      const next = prev.filter(id => pending.some(item => item.id === id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [releases, reverts, pending]);
+
+  const poolAction = { label: '排期', ids: selectedPoolIds, setIds: setSelectedPoolIds, run: handleBatchSchedule };
+  const revertAction = { label: '退回', ids: selectedRevertIds, setIds: setSelectedRevertIds,
+    run: () => onRevertItems(reverts.filter(item => selectedRevertIds.includes(item.id))) };
+  const releaseAction = { label: '释放', ids: selectedReleaseIds, setIds: setSelectedReleaseIds,
+    run: () => onReleaseItems(releases.filter(item => selectedReleaseIds.includes(item.id))) };
+  const verifyAction = { label: '通过', ids: selectedVerifyIds, setIds: setSelectedVerifyIds,
+    run: () => onVerifyItems(pending.filter(item => selectedVerifyIds.includes(item.id))) };
+  const scheduleAction = selectedReleaseIds.length || (!selectedRevertIds.length && !reverts.some(matches))
+    ? releaseAction : revertAction;
 
   // 每次定位独立触发，即使同一条需求刚从需求池进入排期表。
   useEffect(() => {
@@ -246,30 +260,20 @@ export function ChatFlowPanel({
     setOpenStage(prev => prev === key ? null : key);
   };
 
-  function togglePoolSelect(itemId: string, shiftKey: boolean) {
-    const visibleIds = stages.pool.map(item => item.id);
-    if (shiftKey && lastSelectedRef.current && visibleIds.includes(lastSelectedRef.current)) {
-      const from = visibleIds.indexOf(lastSelectedRef.current);
-      const to = visibleIds.indexOf(itemId);
-      if (from >= 0 && to >= 0) {
-        const range = visibleIds.slice(Math.min(from, to), Math.max(from, to) + 1);
-        setSelectedPoolIds(prev => Array.from(new Set([...prev, ...range])));
-        lastSelectedRef.current = itemId;
-        return;
-      }
+  function toggleSelection(action: typeof revertAction, visible: Item[], id: string, shift: boolean) {
+    // 释放和退回针对不同任务，切换类型时不保留另一组勾选。
+    if (action === releaseAction) setSelectedRevertIds([]);
+    if (action === revertAction) setSelectedReleaseIds([]);
+    const from = visible.findIndex(item => item.id === lastSelectedRef.current);
+    const to = visible.findIndex(item => item.id === id);
+    if (shift && from >= 0 && to >= 0 && action.ids.includes(lastSelectedRef.current)) {
+      const range = visible.slice(Math.min(from, to), Math.max(from, to) + 1);
+      action.setIds(prev => selectVisible(prev, range, true));
+    } else {
+      action.setIds(prev => prev.includes(id) ? prev.filter(value => value !== id) : [...prev, id]);
     }
-    setSelectedPoolIds(prev => (
-      prev.includes(itemId) ? prev.filter(id => id !== itemId) : [...prev, itemId]
-    ));
-    lastSelectedRef.current = itemId;
+    lastSelectedRef.current = id;
   }
-
-  const bulkEligibleVisible = useMemo(
-    () => stages.pool.filter(item => !item.deferred),
-    [stages.pool]
-  );
-  const allBulkSelected = bulkEligibleVisible.length > 0 && bulkEligibleVisible.every(item => selectedPoolIds.includes(item.id));
-  const selectedCount = selectedPoolIds.length;
 
   async function handleBatchSchedule() {
     if (!selectedPoolIds.length || busy) return;
@@ -323,6 +327,9 @@ export function ChatFlowPanel({
           const isEmpty = list.length === 0;
           const executing = key === 'schedule' ? executingItems.length : 0;
           const waiting = list.length - executing;
+          const batch = key === 'pool' ? poolAction : key === 'schedule' ? scheduleAction : key === 'verify' ? verifyAction : null;
+          const eligible = key === 'pool' ? list.filter(item => !item.deferred)
+            : key === 'schedule' ? list.filter(item => itemExecuting(item, agentSession, project) === (batch === releaseAction)) : list;
           const verifyPublished = key === 'verify' && pendingVerificationPublished(project);
           return (
             <section
@@ -343,49 +350,11 @@ export function ChatFlowPanel({
                   {(key !== 'schedule' || waiting > 0) && <span className={`chat-flow-count${key === 'verify' && waiting > 0 ? ' has-pending' : ''}`}
                     title={key === 'schedule' ? `${waiting} 条未执行` : undefined} aria-label={key === 'schedule' ? `${waiting} 条未执行` : undefined}>{waiting}</span>}
                 </button>
-                {key === 'pool' && list.length > 0 && !isCollapsed && (
-                  <div className="chat-flow-batch-bar">
-                    <label className="chat-flow-select-all" title="按当前筛选全选可排期需求（自动跳过延迟条目）">
-                      <input
-                        type="checkbox"
-                        aria-label="全选需求池条目"
-                        checked={allBulkSelected}
-                        disabled={!bulkEligibleVisible.length || busy}
-                        onChange={e => {
-                          const checked = e.target.checked;
-                          setSelectedPoolIds(prev => selectVisible(prev, checked ? bulkEligibleVisible : stages.pool, checked));
-                        }}
-                      />
-                      <span>全选</span>
-                    </label>
-                    {selectedCount > 0 && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn sm primary chat-flow-stage-btn"
-                          disabled={busy}
-                          onClick={() => void handleBatchSchedule()}
-                        >
-                          批量排期 ({selectedCount})
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn chat-flow-clear-sel"
-                          aria-label="清空已选"
-                          title="清空勾选"
-                          onClick={() => setSelectedPoolIds([])}
-                        >
-                          <X size={12} />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
                 {key === 'schedule' && list.length > 0 && (
                   <div className="chat-flow-stage-tools">
                     <button
                       type="button"
-                      className="btn sm plain chat-flow-stage-btn"
+                      className="btn sm chat-flow-stage-btn"
                       disabled={busy || !list.some(item => !itemExecuting(item, agentSession, project))}
                       title="弹出浮层选择 Agent 指派排期表中的需求"
                       onClick={() => onOpenAssign(list.filter(item => !itemExecuting(item, agentSession, project)))}
@@ -394,7 +363,7 @@ export function ChatFlowPanel({
                     </button>
                     <button
                       type="button"
-                      className="btn sm plain chat-flow-stage-btn"
+                      className="btn sm chat-flow-stage-btn"
                       title="复制排期表 Prompt"
                       onClick={() => onCopyPrompt(list.filter(item => !itemExecuting(item, agentSession, project)))}
                     >
@@ -428,29 +397,29 @@ export function ChatFlowPanel({
 
               {!isCollapsed && (
                 <div className="chat-flow-stage-body">
-                  {key === 'schedule' && scheduleActions.map(({ label, items, ids, setIds, run }) => {
-                    const visibleItems = items.filter(matches);
-                    const selected = items.filter(item => ids.includes(item.id));
-                    if (!visibleItems.length && !selected.length) return null;
-                    const allSelected = visibleItems.length > 0 && visibleItems.every(item => ids.includes(item.id));
-                    return <div className="chat-flow-batch-bar chat-flow-release-bar" key={label}>
-                      <label className="chat-flow-select-all" title={`按当前筛选全选可${label}需求`}>
-                        <input type="checkbox" aria-label={`全选可${label}需求`} checked={allSelected}
-                          disabled={busy || !visibleItems.length} onChange={e => {
+                  {batch && (list.length > 0 || batch.ids.length > 0) && (
+                    <div className="chat-flow-batch-bar">
+                      <label className="chat-flow-select-all" title={key === 'pool' ? '全选当前筛选结果，跳过延迟需求' : `全选当前筛选下可${batch.label}的需求`}>
+                        <input type="checkbox" aria-label={`全选可${batch.label}需求`}
+                          checked={eligible.length > 0 && eligible.every(item => batch.ids.includes(item.id))}
+                          disabled={busy || !eligible.length} onChange={e => {
                             const checked = e.target.checked;
-                            setIds(prev => selectVisible(prev, visibleItems, checked));
+                            batch.setIds(prev => selectVisible(prev, !checked && key === 'pool' ? list : eligible, checked));
+                            lastSelectedRef.current = '';
                           }} />
-                        <span>全选</span>
+                        <span>全选{key === 'schedule' ? `可${batch.label}` : ''}</span>
                       </label>
-                      <button type="button" className="btn sm chat-flow-bulk-action" disabled={busy || !selected.length} onClick={() => run(selected)}>
-                        批量{label}<span className="chat-flow-selection-count" hidden={!selected.length}> · {selected.length}</span>
-                      </button>
-                      <button type="button" className="icon-btn chat-flow-clear-sel" hidden={!selected.length}
-                        disabled={busy || !selected.length} aria-label={`清空已选${label}需求`} title={`清空已选${label}需求`} onClick={() => setIds([])}>
-                        <X size={12} />
-                      </button>
-                    </div>;
-                  })}
+                      {batch.ids.length > 0 && <>
+                        <button type="button" className="btn sm primary" disabled={busy} onClick={() => void batch.run()}>
+                          批量{batch.label} ({batch.ids.length})
+                        </button>
+                        <button type="button" className="icon-btn chat-flow-clear-sel" disabled={busy}
+                          aria-label={`清空已选${batch.label}需求`} title="清空已选" onClick={() => batch.setIds([])}>
+                          <X size={12} />
+                        </button>
+                      </>}
+                    </div>
+                  )}
                   {isEmpty ? (
                     <p className="chat-flow-empty">{keyword ? '无匹配条目' : emptyHint}</p>
                   ) : (
@@ -468,9 +437,8 @@ export function ChatFlowPanel({
                             : '终端执行中';
                         const failures = unresolvedFailures(item);
                         const highlighted = highlightItemId === item.id;
-                        const scheduleAction = scheduleActions[isExec ? 1 : 0];
-                        const isSelected = key === 'pool' ? selectedPoolIds.includes(item.id)
-                          : key === 'schedule' && scheduleAction.ids.includes(item.id);
+                        const action = key === 'schedule' ? (isExec ? releaseAction : revertAction) : batch;
+                        const isSelected = action?.ids.includes(item.id);
                         const canEdit = !item.archived && !isExec && key !== 'verify';
 
                         return (
@@ -480,27 +448,14 @@ export function ChatFlowPanel({
                             className={`chat-flow-card${highlighted ? ' highlighted' : ''}${isSelected ? ' selected' : ''}${key === 'archived' ? ' compact' : ''}`}
                           >
                             <div className="chat-flow-card-top">
-                              {key === 'pool' && (
-                                <input
-                                  type="checkbox"
-                                  className="chat-flow-check"
-                                  aria-label={`选择排期 ${item.number}`}
-                                  checked={isSelected}
-                                  disabled={busy}
+                              {action && (
+                                <input type="checkbox" className="chat-flow-check" aria-label={`选择${action.label} ${item.number}`}
+                                  checked={!!isSelected} disabled={busy}
                                   onClick={e => {
-                                    e.stopPropagation();
-                                    togglePoolSelect(item.id, e.shiftKey);
+                                    const visible = key === 'schedule' ? list.filter(i => itemExecuting(i, agentSession, project) === isExec) : list;
+                                    toggleSelection(action, visible, item.id, e.shiftKey);
                                   }}
-                                  onChange={() => { /* controlled via onClick for Shift range selection */ }}
-                                />
-                              )}
-                              {key === 'schedule' && (
-                                <input type="checkbox" className="chat-flow-check" aria-label={`选择${scheduleAction.label} ${item.number}`}
-                                  checked={isSelected} disabled={busy}
-                                  onChange={e => {
-                                    const checked = e.target.checked;
-                                    scheduleAction.setIds(prev => selectVisible(prev, [item], checked));
-                                  }} />
+                                  onChange={() => { /* Shift 区间选择由 onClick 处理 */ }} />
                               )}
                               <code>{item.number}</code>
                               <span className={`badge ${item.type}`}>{TYPE_LABELS[item.type] || item.type}</span>

@@ -110,7 +110,7 @@ export default function App() {
   const [executionClock, setExecutionClock] = useState(Date.now());
   const [releaseItem, setReleaseItem] = useState<Item | null>(null);
   const [chatRelease, setChatRelease] = useState<{ project: string; items: { id: string; number: string; run?: string; assignmentBatch?: string }[] } | null>(null);
-  const [chatRevert, setChatRevert] = useState<{ project: string; items: Item[] } | null>(null);
+  const [chatBatchConfirm, setChatBatchConfirm] = useState<{ action: '退回' | '通过'; project: string; items: Item[] } | null>(null);
   const [archiveView, setArchiveView] = useState('items');
   const [scheduleMode, setScheduleMode] = useState('through');
   const [scheduleDate, setScheduleDate] = useState(localDate());
@@ -1251,7 +1251,7 @@ export default function App() {
     if (!binding || !p) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || mode === 'SETTINGS') return;
-      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || projectCommand || projectMenu || completeConfirm || assignModal || publishConfirm || dirConfirm || bulkConfirm || releaseItem || chatRelease || chatRevert || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
+      if (modal || aiOpen || helpOpen || browserOpen || projectManagerOpen || projectCommand || projectMenu || completeConfirm || assignModal || publishConfirm || dirConfirm || bulkConfirm || releaseItem || chatRelease || chatBatchConfirm || contextWizard || rulesOpen || directoryPicker || sshPicker || diffOpen || cliPicker !== null) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('.xterm, [data-shortcut-capture="true"]')) return;
       if (!matchesShortcut(e, binding)) return;
@@ -1262,7 +1262,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, projectCommand, projectMenu, completeConfirm, assignModal, publishConfirm, dirConfirm, bulkConfirm, releaseItem, chatRelease, chatRevert, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
+  }, [shortcuts.newRequirement, p, mode, modal, aiOpen, helpOpen, browserOpen, projectManagerOpen, projectCommand, projectMenu, completeConfirm, assignModal, publishConfirm, dirConfirm, bulkConfirm, releaseItem, chatRelease, chatBatchConfirm, contextWizard, rulesOpen, directoryPicker, sshPicker, diffOpen, cliPicker]);
   // REQ-333：修改项目引导词或源内容变化后，一键重新排期覆盖当前排期表中的待开发需求（排除已归档与执行中）
   const rescheduleTargets = useMemo(() => {
     if (!stale || !p) return [];
@@ -1408,21 +1408,25 @@ export default function App() {
     setChatRelease(null);
     if (count) notify(`已释放 ${count} / ${items.length} 条任务并退回排期表`, count === items.length ? undefined : 'err');
   }
-  async function revertChatItems() {
-    if (!chatRevert || busyRef.current) return;
-    const { project, items } = chatRevert;
+  async function applyChatBatch() {
+    if (!chatBatchConfirm || busyRef.current) return;
+    const { project, items, action } = chatBatchConfirm;
     let count = 0;
     for (const item of items) {
       const current = workspaceRef.current?.projects.find(entry => entry.id === project);
       const fresh = current?.items.find(entry => entry.id === item.id);
-      if (!current || !fresh || fresh.version !== item.version || fresh.archived ||
-        itemExecuting(fresh, agentSessions[project], current) ||
-        (fresh.status !== 'in_progress' && (fresh.status !== 'ready' || !scheduledBatch(current, fresh)))) break;
-      if (!await act({ op: 'revert', project, id: item.id, destination: 'pool' }, true)) break;
+      if (!current || !fresh || fresh.version !== item.version || fresh.archived) break;
+      if (action === '通过') {
+        if (fresh.status !== 'pending_verification' || !await act({ op: 'verify', project, id: item.id, pass: true }, true)) break;
+      } else {
+        if (itemExecuting(fresh, agentSessions[project], current) ||
+          (fresh.status !== 'in_progress' && (fresh.status !== 'ready' || !scheduledBatch(current, fresh)))) break;
+        if (!await act({ op: 'revert', project, id: item.id, destination: 'pool' }, true)) break;
+      }
       count++;
     }
-    setChatRevert(null);
-    notify(`已退回 ${count} / ${items.length} 条需求`, count === items.length ? undefined : 'err');
+    setChatBatchConfirm(null);
+    notify(`已${action} ${count} / ${items.length} 条需求`, count === items.length ? undefined : 'err');
   }
   function openReturnDialog(item: Item, kind: 'verify' | 'regress') {
     returnImageSession.current++;
@@ -2048,7 +2052,8 @@ export default function App() {
             onScheduleItems={ids => generate(ids)}
             onSubmitVerify={item => void submitItem(item)}
             onRevertItem={item => void revertItem(item)}
-            onRevertItems={items => setChatRevert({ project: p.id, items })}
+            onRevertItems={items => setChatBatchConfirm({ action: '退回', project: p.id, items })}
+            onVerifyItems={items => setChatBatchConfirm({ action: '通过', project: p.id, items })}
             onReleaseItems={confirmChatRelease}
             onResumeItem={bridge.resumeAgent ? (item: Item) => resumeAgentSession(p, item) : undefined}
             resuming={codexBusy}
@@ -2399,13 +2404,13 @@ export default function App() {
           <p>确认 {releaseItem.number} 的 {releaseItem.aiExecution && clientLabels[releaseItem.aiExecution.client]} 已停止执行后释放。释放后其他 AI 可以领取，原运行记录将不能再提交完成。</p>
           <div className="settings-actions"><button className="btn" disabled={busy} onClick={() => setReleaseItem(null)}>取消</button><button className="btn primary" disabled={busy} onClick={async () => { if (await act({ op: 'executionRelease', id: releaseItem.id, run: releaseItem.aiExecution?.runId, note: '用户手动释放中断任务' })) { setReleaseItem(null); notify('任务已释放，可重新领取'); } }}>确认释放</button></div>
         </div></div>}
-      {chatRevert && <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="chat-revert-title">
+      {chatBatchConfirm && <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="chat-batch-title">
         <div className="dialog">
-          <div className="dialog-head"><h3 id="chat-revert-title">确认批量退回</h3></div>
-          <p>将选中的 {chatRevert.items.length} 条需求退回需求池。</p>
+          <div className="dialog-head"><h3 id="chat-batch-title">确认批量{chatBatchConfirm.action}</h3></div>
+          <p>将选中的 {chatBatchConfirm.items.length} 条需求{chatBatchConfirm.action === '通过' ? '标记为验证通过并归档' : '退回需求池'}。</p>
           <div className="settings-actions">
-            <button className="btn" disabled={busy} onClick={() => setChatRevert(null)}>取消</button>
-            <button className="btn primary" disabled={busy} onClick={() => void revertChatItems()}>确认退回</button>
+            <button className="btn" disabled={busy} onClick={() => setChatBatchConfirm(null)}>取消</button>
+            <button className="btn primary" disabled={busy} onClick={() => void applyChatBatch()}>确认{chatBatchConfirm.action}</button>
           </div>
         </div>
       </div>}

@@ -2138,8 +2138,13 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .chat-req-item-cta { flex-shrink: 0; display: flex; align-items: center; }
 .chat-submitted-requirement { display: block; padding-block: 6px; }
 .chat-submitted-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.chat-submitted-line .chat-req-item-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-submitted-line .chat-req-item-title { flex: 1; text-align: left; font-weight: 600; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-submitted-line button { flex: none; white-space: nowrap; }
+.chat-submitted-line .chat-req-item-title:hover { color: var(--accent); }
+@container (max-width: 390px) {
+  .chat-submitted-line { flex-wrap: wrap; gap: 6px; }
+  .chat-submitted-line .chat-req-item-title { flex: 1 0 100%; }
+}
 .chat-submitted-details { margin-top: 8px; }
 .chat-submitted-details ul { margin: 6px 0 0; padding-inline-start: 20px; }
 .chat-prompt-template { border: 1px solid var(--line); background: var(--panel); border-radius: 10px; }
@@ -2263,6 +2268,8 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .harness-bar-left, .harness-bar-right, .harness-send-group {
   display: flex; align-items: center; gap: 6px; min-width: 0;
 }
+.btn.chat-create-btn { color: #fff; background: var(--danger); border-color: var(--danger); font-weight: 600; }
+.btn.chat-create-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 85%, black); border-color: var(--danger); }
 .harness-bar-left { flex: 0 1 auto; overflow: hidden; }
 .harness-bar-right { flex: 0 0 auto; margin-left: auto; }
 .harness-pill {
@@ -2507,6 +2514,7 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .chat-flow-stage.collapsed { flex: 0 0 auto; }
 .chat-flow-stage.empty-stage:not(.collapsed) { flex: 0 0 auto; }
 .chat-flow-stage-head {
+  min-height: 38px;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
   padding: 6px 10px; background: var(--chat-surface); border-bottom: 1px solid var(--chat-divider); flex-shrink: 0;
 }
@@ -2518,14 +2526,16 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .chat-flow-stage-toggle svg { color: var(--muted); transition: transform 0.15s ease; flex-shrink: 0; }
 .chat-flow-stage-toggle svg.folded { transform: rotate(-90deg); }
 .chat-flow-count {
-  font-size: 11px; padding: 0 7px; line-height: 17px; border-radius: 99px;
+  font-size: 11px; padding: 0 5px; line-height: 17px; border-radius: 99px;
   background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--muted); font-variant-numeric: tabular-nums;
 }
 .chat-flow-count.has-pending { background: var(--danger); color: #fff; }
-.chat-flow-stage-btn { height: 22px; padding: 0 7px; font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+.chat-flow-stage-head .chat-flow-stage-btn {
+  height: 24px; padding: 0 7px; gap: 4px; font-size: 12px; white-space: nowrap; flex-shrink: 0;
+  border-color: var(--line-2); background: var(--chat-card); color: var(--ink-2);
+}
 .chat-flow-stage-tools { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.chat-flow-publish-btn { border-color: var(--line-2); background: var(--chat-card); color: var(--ink-2); }
-.chat-flow-publish-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-dark); background: var(--accent-soft); }
+.chat-flow-stage-head .chat-flow-stage-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-dark); background: var(--accent-soft); }
 
 /* REQ-375：排期表指派 Agent 浮层 */
 .assign-picker-dialog { width: min(560px, 100%); }
@@ -2548,18 +2558,12 @@ textarea.memory-detail-body:focus { outline: 2px solid var(--accent-soft); borde
 .sidebar-project-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sidebar-project-menu .remove-project { color: var(--danger); }
 
-/* REQ-359：需求池批量排期工具条 */
-.stage-pool .chat-flow-stage-head { flex-wrap: nowrap; gap: 4px; padding-inline: 7px; }
-.stage-pool .chat-flow-stage-toggle { gap: 4px; font-size: 12px; }
-.stage-pool .chat-flow-count { padding-inline: 5px; }
-.stage-pool .chat-flow-batch-bar { gap: 4px; margin-left: auto; }
-.stage-pool .chat-flow-stage-btn { font-size: 11.5px; padding: 0 6px; }
-.stage-pool .chat-flow-clear-sel { width: 18px; height: 20px; }
-.chat-flow-batch-bar { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.chat-flow-release-bar { gap: 10px; }
-.chat-flow-bulk-action { margin-left: auto; gap: 0; }
-.chat-flow-selection-count { min-width: 4.5ch; text-align: left; font-variant-numeric: tabular-nums; white-space: pre; }
-.chat-flow-release-bar [hidden] { display: inline-flex; visibility: hidden; }
+/* 展开分组的批量操作 */
+.chat-flow-batch-bar {
+  display: flex; align-items: center; gap: 6px; flex-shrink: 0; min-height: 26px; padding-inline: 10px;
+}
+.chat-flow-batch-bar .btn { margin-left: auto; height: 24px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+.chat-flow-batch-bar .chat-flow-clear-sel { width: 20px; height: 20px; }
 .chat-flow-select-all {
   display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); cursor: pointer; white-space: nowrap;
 }

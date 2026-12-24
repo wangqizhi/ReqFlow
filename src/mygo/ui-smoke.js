@@ -406,9 +406,9 @@
     const poolTitle = poolHead.querySelector('strong');
     const titleLines = document.createRange();
     titleLines.selectNodeContents(poolTitle);
-    const batch = poolHead.querySelector('button.primary');
+    const batch = document.querySelector('.stage-pool .chat-flow-stage-body > :first-child.chat-flow-batch-bar button.primary');
     checks.chatPoolHeading = { ok: titleLines.getClientRects().length === 1 && poolHead.scrollWidth <= poolHead.clientWidth + 1 &&
-      !!batch && Math.abs(batch.getBoundingClientRect().top - poolTitle.getBoundingClientRect().top) < 7 };
+      !!batch && !poolHead.querySelector('.chat-flow-batch-bar') };
     poolHead.style.width = '';
   }
 
@@ -455,6 +455,15 @@
     const reviewed = (await window.reqflow.getWorkspace()).state.projects.find(p => p.id === completionProject.id).items;
     const reviewItem = n => reviewed.find(item => item.title === '连续审阅UI检查' + n);
     checks.chatReview = { ok: reviewItem(1).status === 'pending_verification' && !!reviewItem(2).archived && reviewItem(3).status === 'ready' };
+    const verifyToggle = document.querySelector('.stage-verify .chat-flow-stage-toggle');
+    if (verifyToggle.getAttribute('aria-expanded') !== 'true') await click(verifyToggle);
+    const verifyBar = document.querySelector('.stage-verify .chat-flow-stage-body > .chat-flow-batch-bar:first-child');
+    await click(verifyBar.querySelector('input'));
+    await click(verifyBar.querySelector('.primary'));
+    await click(button('确认通过'));
+    await waitFor(() => !document.querySelector('.dialog') && document.querySelector('.stage-verify .chat-flow-count')?.textContent === '0');
+    const after = (await window.reqflow.getWorkspace()).state.projects.find(p => p.id === completionProject.id);
+    checks.chatBatchVerify = { ok: !!after.items.find(i => i.id === reviewItem(1).id)?.archived };
     filterReview('');
   }
 
@@ -481,16 +490,39 @@
     await waitFor(() => !input.value && findCard(title));
     const receipt = () => [...document.querySelectorAll('.chat-direct-requirement')].find(el => el.textContent.includes(title));
     const card = findCard(title);
-    checks.chatEnter = { ok: ignored && receipt()?.textContent.includes('需求池') && singleRow(card) && !!action(card, '删除') };
-    await click(action(card, '排期'));
-    await waitFor(() => receipt()?.textContent.includes('排期表'));
-    await click(receipt().querySelector('.chat-added-badge'));
+    checks.chatEnter = { ok: ignored && !!action(receipt(), '删除') && singleRow(card) && !!action(card, '删除') };
+    await click(action(receipt(), '排期'));
+    await waitFor(() => action(receipt(), '退回需求池'));
+    await click(receipt().querySelector('.chat-req-item-title'));
     await waitFor(() => findCard(title) && action(findCard(title), '提交验证')?.disabled === false);
     checks.chatScheduleRow = { ok: singleRow(findCard(title)) && !!action(findCard(title), '详情') };
+    const bar = panel.querySelector('.stage-schedule .chat-flow-stage-body > .chat-flow-batch-bar:first-child');
+    const waiting = findCard(title).querySelector('.chat-flow-check');
+    const running = panel.querySelector('.stage-schedule [aria-label^="选择释放"]');
+    await click(waiting);
+    const revertMode = bar.querySelector('.primary')?.textContent.includes('批量退回');
+    await click(running);
+    const releaseMode = !waiting.checked && bar.querySelector('.primary')?.textContent.includes('批量释放');
+    await click(bar.querySelector('input'));
+    const releaseAll = panel.querySelectorAll('.stage-schedule .chat-flow-check:checked').length;
+    await click(bar.querySelector('.primary'));
+    await click(document.querySelector('[aria-labelledby="chat-release-title"] .btn:not(.primary)'));
+    await click(waiting);
+    checks.chatBatchSwitch = { ok: revertMode && releaseMode && releaseAll > 1 && !running.checked &&
+      bar.querySelectorAll('.primary').length === 1 && bar.querySelector('.primary').textContent.includes('批量退回 (1)') };
+    await click(bar.querySelector('.primary'));
+    await click(document.querySelector('[aria-labelledby="chat-batch-title"] .btn:not(.primary)'));
+    await click(bar.querySelector('.chat-flow-clear-sel'));
+    const headers = [...panel.querySelectorAll('.chat-flow-stage-head')];
+    const headerStyles = headers.map(header => {
+      const title = getComputedStyle(header.querySelector('strong'));
+      return [title.fontSize, title.fontWeight, header.offsetHeight].join('/');
+    });
+    checks.chatFlowHeaders = { ok: new Set(headerStyles).size === 1 && !panel.querySelector('.chat-flow-stage-head .chat-flow-batch-bar'), headerStyles };
     type('确认删除检查');
     enter({});
     await waitFor(() => findCard('确认删除检查'));
-    const remove = () => action(findCard('确认删除检查'), '删除');
+    const remove = () => action([...document.querySelectorAll('.chat-direct-requirement')].find(el => el.textContent.includes('确认删除检查')), '删除');
     await click(remove());
     await click(document.querySelector('.dialog .card-actions button[type="button"]'));
     await click(remove());
@@ -554,7 +586,7 @@
       await click(addBtn);
       await waitFor(() => document.querySelector('.chat-flow-stage.stage-pool').textContent.includes('三屏聊天测试需求'));
       targetCard = [...document.querySelectorAll('.chat-submitted-requirement')].find(el => el.textContent.includes('三屏聊天测试需求'));
-      const hasAddedBadge = targetCard.textContent.includes('已入池');
+      const hasAddedBadge = targetCard.textContent.includes('排期') && targetCard.textContent.includes('删除');
       const collapsedCandidate = !targetCard.querySelector('.chat-submitted-details');
       await click(targetCard.querySelector('[aria-expanded="false"]'));
       const expandedCandidate = targetCard.querySelector('.chat-submitted-details')?.textContent.includes('右侧需求池即时出现');
@@ -938,7 +970,9 @@
     if (!document.querySelector('.chat-mode-grid')) await click(document.querySelector('.mode-switch-btn'));
     await waitFor(() => document.querySelector('.harness-input'));
     const send = document.querySelector('.harness-composer button[type="submit"]');
-    checks.chatActions = { ok: send.textContent.includes('发送AI') && send.previousElementSibling.textContent.includes('创建需求') };
+    const create = send.previousElementSibling;
+    checks.chatActions = { ok: send.textContent.includes('发送AI') && !send.classList.contains('primary') && create.textContent.includes('创建需求')
+      && getComputedStyle(create).backgroundColor !== getComputedStyle(send).backgroundColor };
     await checkChatActions(document.querySelector('.harness-input'));
     await checkEnterCreation(document.querySelector('.harness-input'));
     document.querySelector('.side-project.active[data-project-id]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 100, clientY: 200 }));

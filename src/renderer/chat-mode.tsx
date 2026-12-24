@@ -291,6 +291,7 @@ export interface ChatModeProps {
   onResumeItem?(item: Item): void;
   resuming?: boolean;
   onVerifyPass(item: Item): void;
+  onVerifyItems(items: Item[]): void;
   onVerifyFail(item: Item): void;
   onReopenArchived(item: Item): void;
   onCopyPrompt(items: Item[]): void;
@@ -322,18 +323,31 @@ function getLiveStage(project: Project, item: Item, agentSession?: AgentSession)
   return { key: 'pool' as const, label: '需求池', editable: true };
 }
 
-function SubmittedChatRequirement({ item, number, stage = '已入池', onLocate }: { stage?: string; item: Pick<AIDraft, 'title' | 'body' | 'criteria' | 'type' | 'priority'>; number: string; onLocate(): void }) {
+function SubmittedChatRequirement({ item, stage, onLocate, onSchedule, onDelete, onRevert, busy }: {
+  item: Item;
+  stage: ReturnType<typeof getLiveStage>;
+  onLocate(): void;
+  onSchedule(): void;
+  onDelete(): void;
+  onRevert(): void;
+  busy: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const label = item.title.trim() || item.body.trim();
   const criteria = item.criteria.filter(Boolean);
   return <div className="chat-req-item submitted chat-submitted-requirement">
     <div className="chat-submitted-line">
-      <strong className="chat-req-item-title" title={label}>{label}</strong>
-      <button type="button" className="btn sm chat-added-badge" title="定位到右侧 Flow" onClick={onLocate}><Check size={12} />{stage} {number}</button>
+      <button type="button" className="chat-req-item-title" title={`${item.number} · ${stage.label}，点击定位\n${label}`} onClick={onLocate}>{label}</button>
+      {stage.key === 'pool' ? <>
+        <button type="button" className="btn sm" disabled={busy} onClick={onSchedule}>排期</button>
+        <button type="button" className="btn sm" disabled={busy} onClick={onDelete}>删除</button>
+      </> : stage.key === 'schedule' ? (
+        <button type="button" className="btn sm" disabled={busy} title="退回需求池后可以重新排期或删除" onClick={onRevert}>退回需求池</button>
+      ) : <span className="muted">{stage.label}</span>}
       <button type="button" className="btn sm plain" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : '展开'}</button>
     </div>
     {expanded && <div className="chat-submitted-details">
-      <div className="chat-req-item-meta"><span className={`badge ${item.type}`}>{candidateKinds[item.type] || item.type}</span><span className="priority">{item.priority}</span></div>
+      <div className="chat-req-item-meta"><span>{item.number} · {stage.label}</span><span className={`badge ${item.type}`}>{candidateKinds[item.type] || item.type}</span><span className="priority">{item.priority}</span></div>
       <p className="chat-req-item-body">{item.body}</p>
       {criteria.length > 0 && <ul>{criteria.map((entry, index) => <li key={index}>{entry}</li>)}</ul>}
     </div>}
@@ -450,7 +464,7 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
 function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
   onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onMoveItem, onRequestDelete, onReview, onCreateItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
-  onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
+  onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyItems, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
   publishScript, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
   onDetectPublishScript, onExecutePublish, onStopPublish,
   terminalSlot, terminalView, onSelectTerminalView, terminalPanelOpen, notify
@@ -749,6 +763,14 @@ function ChatModeSession({
     setFlowCollapsed(false);
     setHighlightItemId(id);
   }, []);
+
+  function submittedCard(id: string, number: string, key = id) {
+    const item = project.items.find(entry => entry.id === id);
+    if (!item) return <span key={key} className="muted">{number} 已移出当前项目或删除</span>;
+    return <SubmittedChatRequirement key={key} item={item} stage={getLiveStage(project, item, agentSession)} busy={busy}
+      onLocate={() => locateFlowItem(id)} onDelete={() => onRequestDelete(item)}
+      onSchedule={() => void onScheduleItems([id])} onRevert={() => onRevertItem(item)} />;
+  }
 
   function patchPublishAction(actionId: string, patch: Partial<ChatPublishAction>) {
     edit(current => ({
@@ -1701,12 +1723,9 @@ function ChatModeSession({
               {conversation.map((message, msgIdx) => {
                 if (message.directRequirement) {
                   const { id, number } = message.directRequirement;
-                  const item = project.items.find(entry => entry.id === id);
                   return (
                     <article key={msgIdx} className="chat-msg chat-direct-requirement" aria-label="已创建的需求">
-                      {item ? <SubmittedChatRequirement item={item} number={item.number}
-                        stage={getLiveStage(project, item, agentSession).label} onLocate={() => locateFlowItem(id)} />
-                        : <span className="muted">{number} 已移出当前项目或删除</span>}
+                      {submittedCard(id, number)}
                     </article>
                   );
                 }
@@ -1832,7 +1851,7 @@ function ChatModeSession({
                             const running = submittingIds.has(actionId);
                             const isBlocked = act.state === 'blocked' || act.blocked || act.allowed === false;
                             if (act.action === 'create' && act.state === 'applied' && act.draft && act.resultId && act.resultNumber) {
-                              return <SubmittedChatRequirement key={actionId} item={project.items.find(i => i.id === act.resultId) || act.draft} number={act.resultNumber} onLocate={() => locateFlowItem(act.resultId!)} />;
+                              return submittedCard(act.resultId, act.resultNumber, actionId);
                             }
                             return (
                               <div key={actionId} className={`chat-pool-action-card state-${act.state || 'pending'}${isBlocked ? ' is-blocked' : ''}`}>
@@ -2157,7 +2176,7 @@ function ChatModeSession({
 
                         <div className="chat-req-checklist-items">
                           {uniqueChanges.map(({ id, action, item, receipt }) => {
-                            if (receipt) return <SubmittedChatRequirement key={id} item={project.items.find(i => i.id === receipt.id) || item} number={receipt.number} onLocate={() => locateFlowItem(receipt.id)} />;
+                            if (receipt) return submittedCard(receipt.id, receipt.number, id);
                             const checked = checkedMap[id] !== false;
                             const isSubmitting = submittingIds.has(id);
                             return (
@@ -2580,7 +2599,7 @@ function ChatModeSession({
                       <BarChart size={14} className="harness-metrics-compact" />
                     </button>
 
-                    <button type="button" className="btn sm" aria-label="创建需求" title="按默认设置创建需求，不调用 AI"
+                    <button type="button" className="btn sm chat-create-btn" aria-label="创建需求" title="按默认设置创建需求，不调用 AI"
                       disabled={!canCreate} onClick={() => void createRequirement()}>
                       <Plus size={13} /><span>创建需求</span>
                     </button>
@@ -2611,7 +2630,7 @@ function ChatModeSession({
                     ) : (
                       <button
                         type="submit"
-                        className="btn sm primary"
+                        className="btn sm"
                         aria-label="发送AI"
                         disabled={!ready || readingImages || detectingPublish || !hasMessage || (!bridge.aiRequirements && !isPublishCommand(input))}
                       >
@@ -2684,6 +2703,7 @@ function ChatModeSession({
           onResumeItem={onResumeItem}
           resuming={resuming}
           onVerifyPass={onVerifyPass}
+          onVerifyItems={onVerifyItems}
           onVerifyFail={onVerifyFail}
           onReopenArchived={onReopenArchived}
           onCopyPrompt={onCopyPrompt}
