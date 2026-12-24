@@ -406,11 +406,14 @@
     const poolTitle = poolHead.querySelector('strong');
     const titleLines = document.createRange();
     titleLines.selectNodeContents(poolTitle);
-    checks.chatPoolHeading = { ok: titleLines.getClientRects().length === 1 && poolHead.scrollWidth <= poolHead.clientWidth + 1 };
+    const batch = poolHead.querySelector('button.primary');
+    checks.chatPoolHeading = { ok: titleLines.getClientRects().length === 1 && poolHead.scrollWidth <= poolHead.clientWidth + 1 &&
+      !!batch && Math.abs(batch.getBoundingClientRect().top - poolTitle.getBoundingClientRect().top) < 7 };
     poolHead.style.width = '';
   }
 
   async function checkChatActions(input) {
+    await waitFor(() => !input.disabled);
     const create = document.querySelector('.harness-composer [aria-label="创建需求"]');
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '聊天直接创建检查');
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -453,6 +456,48 @@
     const reviewItem = n => reviewed.find(item => item.title === '连续审阅UI检查' + n);
     checks.chatReview = { ok: reviewItem(1).status === 'pending_verification' && !!reviewItem(2).archived && reviewItem(3).status === 'ready' };
     filterReview('');
+  }
+
+  async function checkEnterCreation(input) {
+    const panel = document.querySelector('.chat-flow-panel');
+    panel.style.width = '290px';
+    const type = text => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const enter = options => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...options }));
+    const findCard = text => [...panel.querySelectorAll('.chat-flow-card')].find(card => card.textContent.includes(text));
+    const action = (card, label) => [...card.querySelectorAll('button')].find(btn => btn.textContent === label);
+    const singleRow = card => {
+      const row = card.querySelector('.chat-flow-card-actions');
+      return !action(card, '编辑') && row.scrollWidth <= row.clientWidth + 1 &&
+        [...row.querySelectorAll('button')].every(btn => Math.abs(btn.getBoundingClientRect().top - row.getBoundingClientRect().top) < 2);
+    };
+    const title = '回车创建发布说明检查';
+    type(title);
+    await waitFor(() => !document.querySelector('[aria-label="创建需求"]').disabled);
+    const ignored = enter({ shiftKey: true }) && enter({ isComposing: true });
+    enter({});
+    await waitFor(() => !input.value && findCard(title));
+    const receipt = () => [...document.querySelectorAll('.chat-direct-requirement')].find(el => el.textContent.includes(title));
+    const card = findCard(title);
+    checks.chatEnter = { ok: ignored && receipt()?.textContent.includes('需求池') && singleRow(card) && !!action(card, '删除') };
+    await click(action(card, '排期'));
+    await waitFor(() => receipt()?.textContent.includes('排期表'));
+    await click(receipt().querySelector('.chat-added-badge'));
+    await waitFor(() => findCard(title) && action(findCard(title), '提交验证')?.disabled === false);
+    checks.chatScheduleRow = { ok: singleRow(findCard(title)) && !!action(findCard(title), '详情') };
+    type('确认删除检查');
+    enter({});
+    await waitFor(() => findCard('确认删除检查'));
+    const remove = () => action(findCard('确认删除检查'), '删除');
+    await click(remove());
+    await click(document.querySelector('.dialog .card-actions button[type="button"]'));
+    await click(remove());
+    await click(button('确认删除'));
+    await waitFor(() => !findCard('确认删除检查') && !document.querySelector('.dialog'));
+    checks.chatDelete = { ok: document.querySelector('.chat-feed').textContent.includes('已移出当前项目或删除') };
+    panel.style.width = '';
   }
 
   async function checkChatMode() {
@@ -895,6 +940,7 @@
     const send = document.querySelector('.harness-composer button[type="submit"]');
     checks.chatActions = { ok: send.textContent.includes('发送AI') && send.previousElementSibling.textContent.includes('创建需求') };
     await checkChatActions(document.querySelector('.harness-input'));
+    await checkEnterCreation(document.querySelector('.harness-input'));
     document.querySelector('.side-project.active[data-project-id]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 100, clientY: 200 }));
     await waitFor(() => document.querySelector('.sidebar-project-menu'));
     await click([...document.querySelectorAll('.sidebar-project-menu button')].find(el => el.textContent === '项目设置'));

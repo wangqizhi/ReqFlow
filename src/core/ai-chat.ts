@@ -50,6 +50,7 @@ export const chatModelLabel = (info: ChatModelInfo) => [info.provider, info.mode
 export type ChatMessage = {
   role: 'user' | 'assistant'; content: string; time?: string; images?: ChatImage[]; reasoning?: string; model?: ChatModelInfo;
   toolCalls?: AIRequirementToolCall[]; changes?: { action: '新增' | '修改'; item: AIDraft; candidateId?: string; revisionId?: string; proposal?: boolean }[];
+  directRequirement?: { id: string; number: string };
   poolActions?: ChatPoolAction[];
   publishAction?: ChatPublishAction;
   promptTemplate?: { id: string; name: string; content: string; saved?: boolean };

@@ -277,6 +277,7 @@ export interface ChatModeProps {
   onOpenDetail(item: Item): void;
   onOpenEditModal(item: Item): void;
   onMoveItem(item: Item): void;
+  onRequestDelete(item: Item): void;
   onReview(items: Item[]): void;
   onCreateItem(body: string, images: ChatImage[]): Promise<Item | undefined>;
   templateActions: { id: string; label: string; run(): void }[];
@@ -321,14 +322,14 @@ function getLiveStage(project: Project, item: Item, agentSession?: AgentSession)
   return { key: 'pool' as const, label: '需求池', editable: true };
 }
 
-function SubmittedChatRequirement({ item, number, onLocate }: { item: Pick<AIDraft, 'title' | 'body' | 'criteria' | 'type' | 'priority'>; number: string; onLocate(): void }) {
+function SubmittedChatRequirement({ item, number, stage = '已入池', onLocate }: { stage?: string; item: Pick<AIDraft, 'title' | 'body' | 'criteria' | 'type' | 'priority'>; number: string; onLocate(): void }) {
   const [expanded, setExpanded] = useState(false);
   const label = item.title.trim() || item.body.trim();
   const criteria = item.criteria.filter(Boolean);
   return <div className="chat-req-item submitted chat-submitted-requirement">
     <div className="chat-submitted-line">
       <strong className="chat-req-item-title" title={label}>{label}</strong>
-      <button type="button" className="btn sm chat-added-badge" title="定位到右侧 Flow" onClick={onLocate}><Check size={12} />已入池 {number}</button>
+      <button type="button" className="btn sm chat-added-badge" title="定位到右侧 Flow" onClick={onLocate}><Check size={12} />{stage} {number}</button>
       <button type="button" className="btn sm plain" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : '展开'}</button>
     </div>
     {expanded && <div className="chat-submitted-details">
@@ -448,7 +449,7 @@ function ChatHistoryDrawer({ projectId, onClose }: { projectId: string; onClose(
 
 function ChatModeSession({
   project, agentSession, busy, onInsertItems, onQuickAddItem, onUpdateItem, onDeleteItem,
-  onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onMoveItem, onReview, onCreateItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
+  onOpenSettings, onOpenProjectSettings, onOpenDetail, onOpenEditModal, onMoveItem, onRequestDelete, onReview, onCreateItem, templateActions, onConfigureTemplates, onSavePromptTemplate, onScheduleItems, onSubmitVerify,
   onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyPass, onVerifyFail, onReopenArchived, onCopyPrompt, onOpenAssign,
   publishScript, publishing, publishStopping, publishCanStop, publishStep, publishResult, onPublish,
   onDetectPublishScript, onExecutePublish, onStopPublish,
@@ -493,7 +494,8 @@ function ChatModeSession({
   const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>({});
   const [mdChecked, setMdChecked] = useState<Record<string, boolean>>({});
   const [mdReceipts, setMdReceipts] = useState<Record<string, ChatSubmissionReceipt>>({});
-  const [highlightItemId, setHighlightItemId] = useState<string>();
+  const [highlight, setHighlight] = useState<{ id: string }>();
+  const setHighlightItemId = (id: string) => setHighlight({ id });
   const [away, setAway] = useState(false);
   const [detectingPublish, setDetectingPublish] = useState(false);
   const [activePublishActionId, setActivePublishActionId] = useState('');
@@ -558,7 +560,7 @@ function ChatModeSession({
     return result;
   }, [drafts, draft.proposals]);
 
-  const recent = useMemo(() => messages.filter(message => !message.interrupted), [messages]);
+  const recent = useMemo(() => messages.filter(message => !message.interrupted && !message.directRequirement), [messages]);
   const previousImages = useMemo(() => recent.findLast(message => message.images?.length)?.images, [recent]);
   const attached = sources.images === false ? [] : images.length ? images : previousImages || [];
   const hasMessage = !!(input.trim() || (sources.images !== false && images.length));
@@ -742,7 +744,7 @@ function ChatModeSession({
     void startNewSession(true);
   }
 
-  const clearHighlight = useCallback(() => setHighlightItemId(undefined), []);
+  const clearHighlight = useCallback(() => setHighlight(undefined), []);
   const locateFlowItem = useCallback((id: string) => {
     setFlowCollapsed(false);
     setHighlightItemId(id);
@@ -1104,10 +1106,10 @@ function ChatModeSession({
           interrupted: true,
         });
       }
-      edit({
+      edit(current => ({
         outgoing: undefined,
-        messages: [...previous, ...partialMsgs],
-      });
+        messages: [...current.messages, ...partialMsgs],
+      }));
     };
 
     try {
@@ -1326,7 +1328,7 @@ function ChatModeSession({
 
         return {
           outgoing: undefined,
-          messages: [...previous, ...turn],
+          messages: [...current.messages, ...turn],
           drafts: revision?.drafts.filter(candidate => existing.has(candidate.item.id)) || current.drafts,
           proposals: revision?.drafts
             .filter(candidate => !existing.has(candidate.item.id))
@@ -1400,6 +1402,27 @@ function ChatModeSession({
     setPendingInterrupt(null);
     canceledIdsRef.current.add(id);
     void bridge.cancelAIRequirements?.(id).catch(() => {});
+  }
+
+  const canCreate = ready && !busy && !readingImages && !detectingPublish && !!input.trim();
+  async function createRequirement() {
+    if (!canCreate) return;
+    const item = await onCreateItem(input.trim(), images);
+    if (!item || !activeRef.current) return;
+    const receipt: Message = {
+      role: 'user', time: new Date().toISOString(), content: item.body,
+      directRequirement: { id: item.id, number: item.number },
+    };
+    followRef.current = true;
+    edit(current => ({
+      messages: [...current.messages, receipt],
+      input: current.input === input ? '' : current.input,
+      images: current.images.filter(image => !images.includes(image)),
+    }));
+    setAtMention(null);
+    setSlashQuery(null);
+    setHighlightItemId(item.id);
+    notify(`已创建需求：${item.number}`);
   }
 
   function handleSubmit() {
@@ -1676,6 +1699,17 @@ function ChatModeSession({
               )}
 
               {conversation.map((message, msgIdx) => {
+                if (message.directRequirement) {
+                  const { id, number } = message.directRequirement;
+                  const item = project.items.find(entry => entry.id === id);
+                  return (
+                    <article key={msgIdx} className="chat-msg chat-direct-requirement" aria-label="已创建的需求">
+                      {item ? <SubmittedChatRequirement item={item} number={item.number}
+                        stage={getLiveStage(project, item, agentSession).label} onLocate={() => locateFlowItem(id)} />
+                        : <span className="muted">{number} 已移出当前项目或删除</span>}
+                    </article>
+                  );
+                }
                 if (message.role === 'user') {
                   return (
                     <article key={msgIdx} className="chat-msg user" aria-label="你的消息">
@@ -2388,7 +2422,7 @@ function ChatModeSession({
                 {sending && (
                   <div className="harness-stream-banner">
                     <span className="harness-stream-dot" />
-                    <span>{stopping ? '正在中断生成…' : '模型回复中 · 直接输入并回车可中断插话'}</span>
+                    <span>{stopping ? '正在中断生成…' : '模型回复中 · 点击「插话」可中断当前回复'}</span>
                   </div>
                 )}
 
@@ -2413,10 +2447,11 @@ function ChatModeSession({
                 <textarea
                   ref={composerRef}
                   className="harness-input"
+                  disabled={!ready}
                   rows={2}
                   maxLength={20000}
                   value={input}
-                  placeholder={sending ? '输入新内容，按 Enter 立即中断并插话…' : '描述想法、输入「发布」触发发布、@ 引用文件、/ 激活命令（/publish /history /new）…（Enter 发送，Shift+Enter 换行）'}
+                  placeholder="Enter 创建需求，Shift+Enter 换行。点击「发送AI」讨论，@ 引用文件，/ 打开命令…"
                   onChange={e => {
                     const nextVal = e.target.value;
                     edit({ input: nextVal });
@@ -2469,7 +2504,9 @@ function ChatModeSession({
                     }
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
-                      handleSubmit();
+                      if (e.repeat) return;
+                      if (!images.length && /^\/(new|history|publish)$/i.test(input.trim())) handleSubmit();
+                      else void createRequirement();
                     }
                   }}
                   onPaste={e => {
@@ -2544,17 +2581,7 @@ function ChatModeSession({
                     </button>
 
                     <button type="button" className="btn sm" aria-label="创建需求" title="按默认设置创建需求，不调用 AI"
-                      disabled={busy || readingImages || detectingPublish || !input.trim()}
-                      onClick={async () => {
-                        const item = await onCreateItem(input.trim(), images);
-                        if (!item || !activeRef.current) return;
-                        edit(current => ({
-                          input: current.input === input ? '' : current.input,
-                          images: current.images.filter(image => !images.includes(image)),
-                        }));
-                        setHighlightItemId(item.id);
-                        notify(`已创建需求：${item.number}`);
-                      }}>
+                      disabled={!canCreate} onClick={() => void createRequirement()}>
                       <Plus size={13} /><span>创建需求</span>
                     </button>
                     {sending ? (
@@ -2642,9 +2669,10 @@ function ChatModeSession({
           project={project}
           agentSession={agentSession}
           busy={busy}
-          highlightItemId={highlightItemId}
+          highlight={highlight}
           onClearHighlight={clearHighlight}
           onMoveItem={onMoveItem}
+          onRequestDelete={onRequestDelete}
           onReview={onReview}
           onOpenDetail={onOpenDetail}
           onOpenEditModal={onOpenEditModal}

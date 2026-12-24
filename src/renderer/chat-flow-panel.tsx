@@ -6,7 +6,7 @@ import {
 import { localDate } from '../core/dates';
 import { canResumeAgent, executionDuration, itemExecuting, sessionOwnsItem, type AgentSession } from './agent-session';
 import { agentName } from './assignment';
-import { Check, ChevronDown, Copy, Pencil, Play, RefreshCw, Rocket, Search, Terminal, X } from './icons';
+import { Check, ChevronDown, Copy, Trash, Play, RefreshCw, Rocket, Search, Terminal, X } from './icons';
 
 const TYPE_LABELS: Record<string, string> = {
   feature: '新需求',
@@ -27,9 +27,10 @@ export interface ChatFlowPanelProps {
   project: Project;
   agentSession?: AgentSession;
   busy: boolean;
-  highlightItemId?: string;
+  highlight?: { id: string };
   onClearHighlight?: () => void;
   onMoveItem(item: Item): void;
+  onRequestDelete(item: Item): void;
   onReview(items: Item[]): void;
   onOpenDetail(item: Item): void;
   onOpenEditModal(item: Item): void;
@@ -81,11 +82,12 @@ export function defaultOpenStage(project: Project, agentSession?: AgentSession):
 }
 
 export function ChatFlowPanel({
-  project, agentSession, busy, highlightItemId, onClearHighlight,
-  onMoveItem, onReview, onOpenDetail, onOpenEditModal, onScheduleItems,
+  project, agentSession, busy, highlight, onClearHighlight,
+  onMoveItem, onRequestDelete, onReview, onOpenDetail, onOpenEditModal, onScheduleItems,
   onSubmitVerify, onRevertItem, onRevertItems, onReleaseItems, onResumeItem, resuming, onVerifyPass, onVerifyFail, onReopenArchived,
   onCopyPrompt, onOpenAssign, publishScript, publishing, publishStopping, onPublish, notify
 }: ChatFlowPanelProps) {
+  const highlightItemId = highlight?.id;
   const [query, setQuery] = useState('');
   const [openStage, setOpenStage] = useState<StageKey | null>(() => defaultOpenStage(project, agentSession));
   const [archivedLimit, setArchivedLimit] = useState(12);
@@ -185,8 +187,6 @@ export function ChatFlowPanel({
     });
   }, [allPoolIdSet]);
 
-  const stagesRef = useRef(stages);
-  stagesRef.current = stages;
   const { releases, reverts } = useMemo(() => {
     const releases: Item[] = [], reverts: Item[] = [];
     for (const item of project.items) {
@@ -212,24 +212,23 @@ export function ChatFlowPanel({
     { label: '释放', items: releases, ids: selectedReleaseIds, setIds: setSelectedReleaseIds, run: onReleaseItems },
   ];
 
-  // REQ-397：仅在 highlightItemId 变化时定位并展开对应栏目；避免父组件重渲染导致定时器重置、反复强开归档栏目
+  // 每次定位独立触发，即使同一条需求刚从需求池进入排期表。
   useEffect(() => {
     if (!highlightItemId) return;
-    const currentStages = stagesRef.current;
-    const ownerStage: StageKey = currentStages.pool.some(i => i.id === highlightItemId)
-      ? 'pool'
-      : currentStages.schedule.some(i => i.id === highlightItemId)
-        ? 'schedule'
-        : currentStages.verify.some(i => i.id === highlightItemId)
-          ? 'verify'
-          : currentStages.archived.some(i => i.id === highlightItemId)
-            ? 'archived'
-            : 'pool';
-    if (ownerStage === 'archived') {
-      const idx = currentStages.archived.findIndex(i => i.id === highlightItemId);
-      if (idx >= 0) setArchivedLimit(prev => Math.max(prev, idx + 1));
+    const target = project.items.find(item => item.id === highlightItemId);
+    if (!target) return;
+    const filteredOut = !matches(target);
+    if (filteredOut) setQuery('');
+    if (target.archived) {
+      const archived = filteredOut ? project.items.filter(item => item.archived).sort(compareArchivedItems) : stages.archived;
+      const idx = archived.findIndex(item => item.id === target.id);
+      setArchivedLimit(prev => Math.max(prev, idx + 1));
+      setOpenStage('archived');
+    } else if (target.status === 'pending_verification') {
+      setOpenStage('verify');
+    } else {
+      setOpenStage(allPoolIdSet.has(target.id) ? 'pool' : 'schedule');
     }
-    setOpenStage(ownerStage);
     const frame = requestAnimationFrame(() => {
       const node = document.querySelector<HTMLElement>(`.chat-flow-panel [data-flow-item-id="${CSS.escape(highlightItemId)}"]`);
       node?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -239,7 +238,7 @@ export function ChatFlowPanel({
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
-  }, [highlightItemId]);
+  }, [highlight]);
 
   const toggleStage = (key: StageKey) => {
     userToggledRef.current = true;
@@ -367,7 +366,7 @@ export function ChatFlowPanel({
                           disabled={busy}
                           onClick={() => void handleBatchSchedule()}
                         >
-                          <Play size={11} />批量排期 ({selectedCount})
+                          批量排期 ({selectedCount})
                         </button>
                         <button
                           type="button"
@@ -603,14 +602,9 @@ export function ChatFlowPanel({
                                   重新打开
                                 </button>
                               )}
-                              {canEdit && (
-                                <button
-                                  type="button"
-                                  className="btn sm plain"
-                                  title="弹出浮层编辑此需求"
-                                  onClick={() => onOpenEditModal(item)}
-                                >
-                                  <Pencil size={12} />编辑
+                              {key === 'pool' && (
+                                <button type="button" className="btn sm plain" disabled={busy} onClick={() => onRequestDelete(item)}>
+                                  <Trash size={12} />删除
                                 </button>
                               )}
                               <button

@@ -2021,6 +2021,7 @@ export default function App() {
             onOpenDetail={item => { setEditing(item); setModal('detail'); }}
             onOpenEditModal={item => edit(item)}
             onMoveItem={openMoveItem}
+            onRequestDelete={item => { setEditing(item); setModal('deleteItem'); }}
             onReview={items => {
               setReviewTotal(items.length);
               showReview(items.map(item => item.id), p);
