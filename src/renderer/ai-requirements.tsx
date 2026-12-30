@@ -28,7 +28,7 @@ function ChatMessage({ message, reveal, proposals, addProposal, disabled }: {
   if (message.role === 'user') return <article className="ai-discussion user" aria-label="你的消息">
     {message.interrupted && <p className="settings-hint">此消息未收到回复</p>}
     {message.content && <div className="ai-discussion-plain">{message.content}</div>}
-    {!!message.images?.length && <div className="ai-chat-images">{message.images.map((image, n) => <img key={n} src={image.url} alt={image.name} title={image.name} />)}</div>}
+    {!!message.images?.length && <div className="ai-chat-images">{message.images.map((image, n) => <img className="previewable-image" role="button" tabIndex={0} aria-haspopup="dialog" key={n} src={image.url} alt={image.name} title={image.name} />)}</div>}
   </article>;
   return <article className={`ai-discussion ${message.role}`}>
     <div className="ai-discussion-head">
@@ -637,7 +637,7 @@ export function AIRequirements({ project, standalone, onClose, insert, openPool,
               }} />
           </label>
           {!!images.length && <div className="ai-chat-images">{images.map((image, index) => <div key={index}>
-            <img src={image.url} alt={image.name} title={image.name} />
+            <img className="previewable-image" role="button" tabIndex={0} aria-haspopup="dialog" src={image.url} alt={image.name} title={image.name} />
             <button type="button" className="icon-btn" aria-label={`移除图片 ${index + 1}`} disabled={composerDisabled || readingImages} onClick={() => {
               const remaining = images.filter((_, n) => n !== index);
               edit({ images: remaining, queued: queued && !!(input.trim() || (sources.images !== false && remaining.length)) });

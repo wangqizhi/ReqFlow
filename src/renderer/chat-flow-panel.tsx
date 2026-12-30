@@ -431,7 +431,7 @@ export function ChatFlowPanel({
               {key === 'schedule' && scheduleStale && (canRescheduleStale || list.length > 0) && (
                 <div className="chat-flow-stale-warning" role="status">
                   <ShieldAlert size={13} />
-                  <span>源内容或项目引导词已变化，需重新排期。</span>
+                  <span>项目引导词已变化，需重新排期。</span>
                   {canRescheduleStale && onRescheduleStale && (
                     <button type="button" className="btn sm primary" disabled={busy} onClick={onRescheduleStale}>
                       <RefreshCw size={12} />重新排期

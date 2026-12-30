@@ -1,4 +1,5 @@
 import { StrictMode } from 'react';
+import { ImagePreview } from './image-preview';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { BrowserWindow } from './browser-window';
@@ -22,6 +23,7 @@ const terminalAgent = params.get('agent') || '';
 const terminalProject = params.get('project') || '';
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
+    <ImagePreview />
     {aiProjectId ? <AIRequirementsWindow id={aiProjectId} /> : browserProjectId ? <BrowserWindow id={browserProjectId} /> : terminalRunId
       ? <TerminalWindow runId={terminalRunId} project={terminalProject} agent={terminalAgent} />
       : <><App /><ShutdownDialog /></>}

@@ -932,3 +932,27 @@ func TestAIRequirementPoolManageAndScheduleLock(t *testing.T) {
 		t.Fatalf("pool create invalid: %#v", a3)
 	}
 }
+
+func TestChatDraftFieldNormalization(t *testing.T) {
+	items, err := applyAIRequirementChanges(nil, []any{map[string]any{"action": "create", "body": "搜索支持流式响应"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := aiMap(items[0])
+	if draft["title"] != "" || draft["type"] != "feature" || draft["priority"] != "P1" {
+		t.Fatal(draft)
+	}
+	ops, _, err := resolvePoolOperations(nil, []any{map[string]any{"action": "create", "type": "优化", "priority": " p2 ", "body": "调整超时", "criteria": "流式返回\n可取消"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := aiMap(aiMap(ops[0])["draft"])
+	if d["type"] != "improvement" || d["priority"] != "P2" || len(aiArray(d["criteria"])) != 2 {
+		t.Fatal(d)
+	}
+	for _, bad := range []map[string]any{{"body": " "}, {"body": "x", "criteria": []any{false}}, {"body": "x", "priority": "P9"}} {
+		if _, err := normalizeAIRequirementDraft(bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}

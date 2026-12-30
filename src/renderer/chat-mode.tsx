@@ -2096,7 +2096,7 @@ function ChatModeSession({
                       {!!message.images?.length && (
                         <div className="ai-chat-images">
                           {message.images.map((img, i) => (
-                            <img key={i} src={img.url} alt={img.name} title={img.name} />
+                            <img className="previewable-image" role="button" tabIndex={0} aria-haspopup="dialog" key={i} src={img.url} alt={img.name} title={img.name} />
                           ))}
                         </div>
                       )}
@@ -2808,7 +2808,7 @@ function ChatModeSession({
                   <div className="ai-chat-images harness-images">
                     {images.map((img, index) => (
                       <div key={index}>
-                        <img src={img.url} alt={img.name} title={img.name} />
+                        <img className="previewable-image" role="button" tabIndex={0} aria-haspopup="dialog" src={img.url} alt={img.name} title={img.name} />
                         <button
                           type="button"
                           className="icon-btn"

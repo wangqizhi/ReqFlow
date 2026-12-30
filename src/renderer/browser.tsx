@@ -734,7 +734,7 @@ export function ProjectBrowser({ project, onClose, onDirChange, notify, onCommit
             )}
             {file && !loadingFile && !fileError && kind === 'image' && image && (
               <div className="fb-img-wrap">
-                <img src={image.dataUrl} alt={file.name} />
+                <img className="previewable-image" role="button" tabIndex={0} aria-haspopup="dialog" src={image.dataUrl} alt={file.name} />
                 <span className="fb-img-info">{image.mime} · {humanSize(file.size)}</span>
               </div>
             )}

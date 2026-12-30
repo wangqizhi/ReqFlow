@@ -88,7 +88,7 @@ func aiRequirementToolDefinition(anthropic bool) map[string]any {
 	}`)
 	tool := map[string]any{
 		"name":        aiRequirementToolName,
-		"description": "查询、新增或修订当前对话中的候选需求。查询可直接读取 currentDrafts，用 list 记录查询；修改只填写目标字段，待用户提交后才进入需求池。",
+		"description": "查询、新增或修订当前对话中的候选需求。新增时必须填写 body 正文，type 默认为 feature，priority 默认为 P1。查询可直接读取 currentDrafts，用 list 记录查询；修改只填写目标字段，待用户提交后才进入需求池。",
 	}
 	if anthropic {
 		tool["input_schema"] = schema
@@ -148,21 +148,59 @@ func (r *aiRequirementToolResponse) called() bool {
 }
 
 func normalizeAIRequirementDraft(item map[string]any) (map[string]any, error) {
-	title, titleOK := item["title"].(string)
-	body, bodyOK := item["body"].(string)
-	kind, priority := aiString(item["type"]), aiString(item["priority"])
-	criteria, criteriaOK := item["criteria"].([]any)
-	invalid := errors.New("AI 返回的需求字段无效")
-	if !titleOK || !bodyOK || strings.TrimSpace(body) == "" || !coreIn(kind, "feature", "improvement", "bug") ||
-		!coreIn(priority, "P0", "P1", "P2") || !criteriaOK {
-		return nil, invalid
+	body := aiString(item["body"])
+	if strings.TrimSpace(body) == "" {
+		return nil, errors.New("AI 未提供有效的需求正文，请让 AI 补充正文")
 	}
-	for _, c := range criteria {
-		if _, ok := c.(string); !ok {
-			return nil, invalid
+	for _, field := range []string{"title", "type", "priority"} {
+		if _, ok := item[field].(string); !ok && item[field] != nil {
+			return nil, fmt.Errorf("AI 返回的需求字段 %s 应为文本", field)
 		}
 	}
-	return map[string]any{"title": title, "body": body, "type": kind, "priority": priority, "criteria": criteria}, nil
+	kind := strings.ToLower(strings.TrimSpace(aiString(item["type"])))
+	switch kind {
+	case "", "功能", "新功能":
+		kind = "feature"
+	case "优化", "改进", "optimization", "enhancement":
+		kind = "improvement"
+	case "缺陷", "修复", "bugfix":
+		kind = "bug"
+	}
+	if !coreIn(kind, "feature", "improvement", "bug") {
+		return nil, errors.New("AI 返回的需求类型应为 feature、improvement 或 bug")
+	}
+	priority := strings.ToUpper(strings.TrimSpace(aiString(item["priority"])))
+	switch priority {
+	case "HIGH", "高":
+		priority = "P0"
+	case "", "MEDIUM", "中":
+		priority = "P1"
+	case "LOW", "低":
+		priority = "P2"
+	}
+	if !coreIn(priority, "P0", "P1", "P2") {
+		return nil, errors.New("AI 返回的优先级应为 P0、P1 或 P2")
+	}
+	criteria := []any{}
+	switch value := item["criteria"].(type) {
+	case nil:
+	case string:
+		for _, line := range strings.Split(value, "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				criteria = append(criteria, line)
+			}
+		}
+	case []any:
+		for _, c := range value {
+			if _, ok := c.(string); !ok {
+				return nil, errors.New("AI 返回的验收条件每项应为文本")
+			}
+		}
+		criteria = value
+	default:
+		return nil, errors.New("AI 返回的验收条件应为文本或文本列表")
+	}
+	return map[string]any{"title": aiString(item["title"]), "body": body, "type": kind, "priority": priority, "criteria": criteria}, nil
 }
 
 func findProjectRequirementByRef(project map[string]any, ref string) map[string]any {
@@ -224,23 +262,7 @@ func resolvePoolOperations(project map[string]any, ops []any) ([]any, []string, 
 		names = append(names, action)
 		reason := aiLimit(strings.TrimSpace(aiString(op["reason"])), 300)
 		if action == "create" {
-			input := map[string]any{
-				"title":    aiString(op["title"]),
-				"body":     aiString(op["body"]),
-				"type":     aiString(op["type"]),
-				"priority": aiString(op["priority"]),
-				"criteria": aiArray(op["criteria"]),
-			}
-			if input["type"] == "" {
-				input["type"] = "feature"
-			}
-			if input["priority"] == "" {
-				input["priority"] = "P1"
-			}
-			if _, ok := op["criteria"]; !ok {
-				input["criteria"] = []any{}
-			}
-			draft, err := normalizeAIRequirementDraft(input)
+			draft, err := normalizeAIRequirementDraft(op)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -452,7 +474,7 @@ func applyAIRequirementChanges(drafts, changes []any) ([]any, error) {
 				}
 				input = aiSubset(aiMap(items[index]), fields...)
 				for _, field := range fields {
-					if value, ok := change[field]; ok {
+					if value, ok := change[field]; ok && value != nil {
 						input[field] = value
 					}
 				}

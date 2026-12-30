@@ -1241,6 +1241,9 @@ export default function App() {
   </div>;
   const windowBar = bridge.windowControl ? <div className="window-bar">{windowControls()}</div> : null;
   const batch = p?.batches.find((b) => b.id === batchId) || p?.batches.find((b) => b.mode === 'develop');
+  // 项目背景和交付引导也会递增 guideVersion。聊天排期只比较批次生成时的引导词正文。
+  const originalGuide = batch && p?.guideHistory?.findLast(entry => entry.version >= batch.guideVersion);
+  const chatScheduleStale = !!originalGuide && originalGuide.text !== p?.guidance;
   const stale = !!batch && !!p && (
     batch.guideVersion !== p.guideVersion ||
     batch.items.some((old) => p.items.find((i) => i.id === old.id)?.version !== old.version));
@@ -2058,7 +2061,7 @@ export default function App() {
               return true;
             }}
             onScheduleItems={ids => generate(ids)}
-            scheduleStale={stale}
+            scheduleStale={chatScheduleStale}
             canRescheduleStale={rescheduleTargets.length > 0}
             onRescheduleStale={() => void rescheduleStale()}
             onSubmitVerify={item => void submitItem(item)}

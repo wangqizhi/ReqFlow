@@ -33,8 +33,8 @@ function inline(src: string): string {
     if (!isrc) return raw.trim() ? alt : '';
     const a = alt.replace(/"/g, '&quot;');
     return /^https?:\/\//i.test(isrc)
-      ? `<img src="${isrc}" alt="${a}" />`
-      : `<img data-src="${isrc}" alt="${a}" />`;
+      ? `<img class="previewable-image" role="button" tabindex="0" aria-haspopup="dialog" src="${isrc}" alt="${a}" />`
+      : `<img class="previewable-image" role="button" tabindex="0" aria-haspopup="dialog" data-src="${isrc}" alt="${a}" />`;
   });
   // 链接：仅 http(s)/mailto 可点击（点击由前端接管，用系统浏览器打开）
   s = s.replace(/\[([^\]\n]+)\]\(([^)\n]*)\)/g, (_m, text: string, raw: string) => {

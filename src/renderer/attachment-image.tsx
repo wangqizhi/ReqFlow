@@ -30,6 +30,6 @@ export function AttachmentImage({ attachment, alt }: { attachment: Attachment; a
     load(attachment.path).then(v => { if (live) setSrc(v); }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
   }, [attachment.dataUrl, attachment.path]);
-  if (src) return <img src={src} alt={alt} />;
+  if (src) return <img className="previewable-image" role="button" tabIndex={0} aria-haspopup="dialog" src={src} alt={alt} />;
   return <span className="attachment-placeholder">{failed ? '图片不可用' : '加载中…'}</span>;
 }
